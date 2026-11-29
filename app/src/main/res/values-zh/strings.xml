@@ -183,9 +183,13 @@
     <string name="trip_analysis_done">分段 %1$d · OSM %2$d · %3$s</string>
     <string name="trip_no_points">这个行程没有原始定位点，无法重新分析；导入的行程会保持原有分段。</string>
     <string name="trip_trim">修剪废点</string>
+    <string name="trip_trim_tail">修剪尾部</string>
+    <string name="trip_trim_head">修剪头部</string>
     <string name="trip_trim_hint">点选你真正到达的最后一个点，之后的点会全部删除。</string>
+    <string name="trip_trim_hint_head">点选你真正到达的第一个点，之前的点会全部删除。</string>
     <string name="trip_trim_pick">还没选截断点——在轨迹上点一个点。</string>
     <string name="trip_trim_summary">保留 %1$d 个点，删除 %2$d 个。新结束时间：%3$s</string>
+    <string name="trip_trim_summary_head">保留 %1$d 个点，删除 %2$d 个。新开始时间：%3$s</string>
     <string name="trip_trim_confirm">修剪</string>
     <string name="trip_split">补切点</string>
     <string name="trip_split_hint">点轨迹上的定位点插入手动切点，保存后立即重算这一程。</string>

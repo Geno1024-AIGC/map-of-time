@@ -22,6 +22,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -101,6 +102,7 @@ fun TripDetailScreen(
     var selectedEdge by remember(tripId) { mutableStateOf<Edge?>(null) }
     var edgesById by remember(tripId) { mutableStateOf<Map<Long, Edge>>(emptyMap()) }
     var trimming by remember(tripId) { mutableStateOf(false) }
+    var trimSide by remember(tripId) { mutableStateOf(TrimSide.TAIL) }
     var cutIndex by remember(tripId) { mutableStateOf<Int?>(null) }
     var trimmingBusy by remember { mutableStateOf(false) }
     var splitting by remember(tripId) { mutableStateOf(false) }
@@ -182,14 +184,18 @@ fun TripDetailScreen(
         endpoints + markPositions.map { MapMarker(it, emphasized = false) } + endMarkers
     }
     // While trimming, every raw fix is tappable so the tap index maps straight
-    // back to `points`. Fixes after the cut fade out: they are about to go.
-    val trimMarkers = remember(points, cutIndex) {
+    // back to `points`. The end about to be discarded fades out.
+    val trimMarkers = remember(points, cutIndex, trimSide) {
         val cut = cutIndex
         points.mapIndexed { index, point ->
+            val discarded = when (trimSide) {
+                TrimSide.TAIL -> cut != null && index > cut
+                TrimSide.HEAD -> cut != null && index < cut
+            }
             MapMarker(
                 at = point.at,
                 emphasized = index == cut,
-                alpha = if (cut != null && index > cut) 0.25f else 1f,
+                alpha = if (discarded) 0.25f else 1f,
             )
         }
     }
@@ -198,11 +204,15 @@ fun TripDetailScreen(
     val splitMarkers = remember(points, splitIndex) {
         points.mapIndexed { index, point -> MapMarker(point.at, emphasized = index == splitIndex) }
     }
-    // Everything up to and including the cut stays highlighted; the discarded
-    // tail is still drawn as context so the choice can be judged in place.
-    val cutPath = remember(points, cutIndex) {
+    // Only the kept stretch is highlighted; the discarded end stays on the map
+    // as context so the choice can be judged in place.
+    val cutPath = remember(points, cutIndex, trimSide) {
         cutIndex?.let { index ->
-            points.take(index + 1).map { it.at }.takeIf { it.size >= 2 }
+            val kept = when (trimSide) {
+                TrimSide.TAIL -> points.take(index + 1)
+                TrimSide.HEAD -> points.drop(index)
+            }
+            kept.map { it.at }.takeIf { it.size >= 2 }
         }
     }
 
@@ -408,15 +418,34 @@ fun TripDetailScreen(
 
             // The scrubber sits right under the map so both views of the same
             // cut stay on screen: drag the arrow or tap a dot, either updates
-            // the other. Points after the cut fade on the map.
+            // the other. The end about to be discarded fades on the map.
             if (trimming && points.size >= 2) {
                 item {
                     SectionCard(
                         title = stringResource(R.string.trip_trim),
-                        subtitle = stringResource(R.string.trip_trim_hint),
+                        subtitle = stringResource(
+                            if (trimSide == TrimSide.TAIL) R.string.trip_trim_hint
+                            else R.string.trip_trim_hint_head,
+                        ),
                     ) {
-                        val cut = cutIndex ?: points.lastIndex
-                        PointScrubber(points, cutIndex, onIndexChange = { cutIndex = it })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = trimSide == TrimSide.TAIL,
+                                onClick = { trimSide = TrimSide.TAIL; cutIndex = null },
+                                label = { Text(stringResource(R.string.trip_trim_tail)) },
+                            )
+                            FilterChip(
+                                selected = trimSide == TrimSide.HEAD,
+                                onClick = { trimSide = TrimSide.HEAD; cutIndex = null },
+                                label = { Text(stringResource(R.string.trip_trim_head)) },
+                            )
+                        }
+                        PointScrubber(
+                            points,
+                            cutIndex,
+                            onIndexChange = { cutIndex = it },
+                            defaultIndex = if (trimSide == TrimSide.HEAD) 0 else points.lastIndex,
+                        )
                         if (cutIndex == null) {
                             Text(
                                 text = stringResource(R.string.trip_trim_pick),
@@ -424,15 +453,19 @@ fun TripDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
-                            Text(
-                                text = stringResource(
-                                    R.string.trip_trim_summary,
-                                    cut + 1,
-                                    points.size - cut - 1,
-                                    formatDateTime(points[cut].t),
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            val plan = trimPlan(trimSide, cutIndex!!, points.size)
+                            if (plan != null) {
+                                Text(
+                                    text = stringResource(
+                                        if (trimSide == TrimSide.TAIL) R.string.trip_trim_summary
+                                        else R.string.trip_trim_summary_head,
+                                        plan.keepCount,
+                                        plan.dropCount,
+                                        formatDateTime(points[plan.boundaryIndex].t),
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -445,9 +478,13 @@ fun TripDetailScreen(
                             Button(
                                 onClick = {
                                     cutIndex?.let { index ->
+                                        val plan = trimPlan(trimSide, index, points.size) ?: return@let
                                         trimmingBusy = true
                                         scope.launch {
-                                            val result = viewModel.trimTripTail(tripId, index + 1)
+                                            val result = when (trimSide) {
+                                                TrimSide.TAIL -> viewModel.trimTripTail(tripId, plan.repositoryCount)
+                                                TrimSide.HEAD -> viewModel.trimTripHead(tripId, plan.repositoryCount)
+                                            }
                                             trimmingBusy = false
                                             trimming = false
                                             cutIndex = null
@@ -464,8 +501,8 @@ fun TripDetailScreen(
                                         }
                                     }
                                 },
-                                enabled = cutIndex != null && cut >= 1 &&
-                                    cut < points.lastIndex && !trimmingBusy,
+                                enabled = cutIndex != null &&
+                                    trimPlan(trimSide, cutIndex!!, points.size) != null && !trimmingBusy,
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text(stringResource(R.string.trip_trim_confirm))
@@ -712,6 +749,7 @@ fun TripDetailScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
+                                trimSide = TrimSide.TAIL
                                 trimming = true
                                 splitting = false
                                 adjustingMark = null
@@ -723,7 +761,21 @@ fun TripDetailScreen(
                             },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text(stringResource(R.string.trip_trim))
+                            Text(stringResource(R.string.trip_trim_tail))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                trimSide = TrimSide.HEAD
+                                trimming = true
+                                splitting = false
+                                adjustingMark = null
+                                cutIndex = null
+                                selectedLegId = null
+                                scope.launch { listState.animateScrollToItem(0) }
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(stringResource(R.string.trip_trim_head))
                         }
                         OutlinedButton(
                             onClick = {
@@ -807,9 +859,10 @@ private fun PointScrubber(
     points: List<TrackPoint>,
     index: Int?,
     onIndexChange: (Int) -> Unit,
+    defaultIndex: Int = points.lastIndex,
     modifier: Modifier = Modifier,
 ) {
-    val shown = index ?: points.lastIndex
+    val shown = index ?: defaultIndex
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = formatClock(points.first().t),

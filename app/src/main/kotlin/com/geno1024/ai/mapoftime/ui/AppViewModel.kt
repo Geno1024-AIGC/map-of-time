@@ -603,6 +603,17 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         return analyze(tripId)
     }
 
+    /**
+     * Removes fixes before the user's chosen cutoff, moves the trip's start
+     * time to the first surviving fix, then rebuilds legs and distance.
+     */
+    suspend fun trimTripHead(tripId: Long, dropCount: Int): TripAnalyzer.Result? {
+        withContext(container.dbDispatcher) {
+            container.repository.trimTripHead(tripId, dropCount)
+        }
+        return analyze(tripId)
+    }
+
     /** Changes the mode and re-runs the analysis with that mode's thresholds. */
     suspend fun setTripMode(tripId: Long, mode: TripMode): TripAnalyzer.Result? {
         // Changing the mode without re-cutting would leave legs pointing at

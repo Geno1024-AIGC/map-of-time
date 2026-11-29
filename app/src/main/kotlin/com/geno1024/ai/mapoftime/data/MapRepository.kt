@@ -332,8 +332,7 @@ class MapRepository(private val helper: MapDb) {
      * time from what remains, so callers must run it afterwards.
      */
     fun trimTripTail(tripId: Long, keepCount: Int): Int {
-        if (keepCount < 1) return 0
-        // First point to remove; none means the cut was past the last fix.
+        if (keepCount < 1) return 0        // First point to remove; none means the cut was past the last fix.
         val cutSeq = db.rawQuery(
             "SELECT seq FROM points WHERE trip_id = ? ORDER BY seq LIMIT 1 OFFSET ?",
             arrayOf(tripId.toString(), keepCount.toString()),
@@ -351,6 +350,43 @@ class MapRepository(private val helper: MapDb) {
                 arrayOf(tripId.toString(), cutSeq.toString()),
             )
             db.delete("marks", "trip_id = ? AND t > ?", arrayOf(tripId.toString(), keepLastT.toString()))
+        }
+        return removed
+    }
+
+    /**
+     * Mirror of [trimTripTail]: drops the first [dropCount] fixes and keeps the
+     * rest. The trip's start time has to move with the remaining fixes (the
+     * analyzer only recomputes the end), and marks before the new start are
+     * removed just like marks past a trimmed tail. The analyzer rebuilds legs
+     * and distance afterwards.
+     */
+    fun trimTripHead(tripId: Long, dropCount: Int): Int {
+        if (dropCount < 1) return 0
+        // Last fix to remove; none means there was nothing before the cut.
+        val cutSeq = db.rawQuery(
+            "SELECT seq FROM points WHERE trip_id = ? ORDER BY seq LIMIT 1 OFFSET ?",
+            arrayOf(tripId.toString(), (dropCount - 1).toString()),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else return 0 }
+        val keepFirstT = db.rawQuery(
+            "SELECT t FROM points WHERE trip_id = ? ORDER BY seq LIMIT 1 OFFSET ?",
+            arrayOf(tripId.toString(), dropCount.toString()),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else return 0 }
+
+        var removed = 0
+        db.transaction {
+            removed = db.delete(
+                "points",
+                "trip_id = ? AND seq <= ?",
+                arrayOf(tripId.toString(), cutSeq.toString()),
+            )
+            db.delete("marks", "trip_id = ? AND t < ?", arrayOf(tripId.toString(), keepFirstT.toString()))
+            db.update(
+                "trips",
+                ContentValues().apply { put("started_at", keepFirstT) },
+                "id = ?",
+                arrayOf(tripId.toString()),
+            )
         }
         return removed
     }
