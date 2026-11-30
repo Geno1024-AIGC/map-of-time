@@ -430,14 +430,14 @@ fun TripDetailScreen(
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
-                                selected = trimSide == TrimSide.TAIL,
-                                onClick = { trimSide = TrimSide.TAIL; cutIndex = null },
-                                label = { Text(stringResource(R.string.trip_trim_tail)) },
-                            )
-                            FilterChip(
                                 selected = trimSide == TrimSide.HEAD,
                                 onClick = { trimSide = TrimSide.HEAD; cutIndex = null },
                                 label = { Text(stringResource(R.string.trip_trim_head)) },
+                            )
+                            FilterChip(
+                                selected = trimSide == TrimSide.TAIL,
+                                onClick = { trimSide = TrimSide.TAIL; cutIndex = null },
+                                label = { Text(stringResource(R.string.trip_trim_tail)) },
                             )
                         }
                         PointScrubber(
@@ -749,7 +749,7 @@ fun TripDetailScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
-                                trimSide = TrimSide.TAIL
+                                trimSide = TrimSide.HEAD
                                 trimming = true
                                 splitting = false
                                 adjustingMark = null
@@ -761,11 +761,11 @@ fun TripDetailScreen(
                             },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text(stringResource(R.string.trip_trim_tail))
+                            Text(stringResource(R.string.trip_trim_head))
                         }
                         OutlinedButton(
                             onClick = {
-                                trimSide = TrimSide.HEAD
+                                trimSide = TrimSide.TAIL
                                 trimming = true
                                 splitting = false
                                 adjustingMark = null
@@ -775,7 +775,7 @@ fun TripDetailScreen(
                             },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text(stringResource(R.string.trip_trim_head))
+                            Text(stringResource(R.string.trip_trim_tail))
                         }
                         OutlinedButton(
                             onClick = {
