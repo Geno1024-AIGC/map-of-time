@@ -2,6 +2,8 @@ package com.geno1024.ai.mapoftime.ui
 
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +62,7 @@ import com.geno1024.ai.mapoftime.data.Trip
 import com.geno1024.ai.mapoftime.data.traversalEndNames
 import com.geno1024.ai.mapoftime.ui.map.MapMarker
 import com.geno1024.ai.mapoftime.ui.map.TrackMap
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import java.util.Locale
@@ -886,28 +889,93 @@ private fun PointScrubber(
     val previousLabel = stringResource(R.string.trip_scrub_previous)
     val nextLabel = stringResource(R.string.trip_scrub_next)
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(
-            onClick = { onIndexChange(stepScrubIndex(points, shown, -1)) },
+        ScrubStepButton(
+            arrow = "←",
+            label = previousLabel,
             enabled = shown > 0,
-            contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.semantics { contentDescription = previousLabel },
-        ) {
-            Text("←")
-        }
+            points = points,
+            shown = shown,
+            direction = -1,
+            onIndexChange = onIndexChange,
+        )
         Slider(
             value = shown.toFloat(),
             valueRange = 0f..points.lastIndex.toFloat(),
             onValueChange = { value -> onIndexChange(value.toInt().coerceIn(0, points.lastIndex)) },
             modifier = modifier.weight(1f),
         )
-        TextButton(
-            onClick = { onIndexChange(stepScrubIndex(points, shown, +1)) },
+        ScrubStepButton(
+            arrow = "→",
+            label = nextLabel,
             enabled = shown < points.lastIndex,
-            contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.semantics { contentDescription = nextLabel },
-        ) {
-            Text("→")
+            points = points,
+            shown = shown,
+            direction = +1,
+            onIndexChange = onIndexChange,
+        )
+    }
+}
+
+/** Held this long before an arrow starts repeating instead of tapping once. */
+private const val SCRUB_HOLD_DELAY_MS = 400L
+
+/** First repeat interval; it shrinks by a quarter on every step after that. */
+private const val SCRUB_HOLD_START_MS = 120L
+
+/** Floor for the accelerating repeat, so a long recording can be crossed fast. */
+private const val SCRUB_HOLD_MIN_MS = 25L
+
+/** Each held repeat interval is a quarter shorter than the last, down to the floor. */
+internal fun nextScrubInterval(currentMs: Long): Long =
+    (currentMs * 3 / 4).coerceAtLeast(SCRUB_HOLD_MIN_MS)
+
+/**
+ * One scrubber arrow. A tap steps once on release, exactly like before;
+ * keeping the finger down starts repeating after [SCRUB_HOLD_DELAY_MS] and
+ * keeps accelerating, so trimming a two-hour recording does not mean dozens
+ * of taps. The click is ignored when the hold already stepped, otherwise
+ * releasing would tack one extra step onto the run.
+ */
+@Composable
+private fun ScrubStepButton(
+    arrow: String,
+    label: String,
+    enabled: Boolean,
+    points: List<TrackPoint>,
+    shown: Int,
+    direction: Int,
+    onIndexChange: (Int) -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    var repeated by remember { mutableStateOf(false) }
+    LaunchedEffect(pressed, enabled) {
+        if (!pressed || !enabled) return@LaunchedEffect
+        repeated = false
+        delay(SCRUB_HOLD_DELAY_MS)
+        repeated = true
+        // Track the index locally: the parent's recomposition lands after the
+        // delay, so reading `shown` back right away would still see the old
+        // index and stop after a single repeat.
+        var at = shown
+        var interval = SCRUB_HOLD_START_MS
+        while (true) {
+            val next = stepScrubIndex(points, at, direction)
+            if (next == at) break
+            at = next
+            onIndexChange(next)
+            delay(interval)
+            interval = nextScrubInterval(interval)
         }
+    }
+    TextButton(
+        onClick = { if (!repeated) onIndexChange(stepScrubIndex(points, shown, direction)) },
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 8.dp),
+        interactionSource = interaction,
+        modifier = Modifier.semantics { contentDescription = label },
+    ) {
+        Text(arrow)
     }
 }
 
