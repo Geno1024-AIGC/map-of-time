@@ -1,5 +1,6 @@
 package com.geno1024.ai.mapoftime.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -66,6 +67,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 fun TripDetailScreen(
@@ -930,11 +932,34 @@ internal fun nextScrubInterval(currentMs: Long): Long =
     (currentMs * 3 / 4).coerceAtLeast(SCRUB_HOLD_MIN_MS)
 
 /**
+ * How soon after a held step a click is treated as that hold's release rather
+ * than a fresh tap. The release always lands within one repeat interval of the
+ * last step (at most [SCRUB_HOLD_START_MS]).
+ */
+private const val SCRUB_RELEASE_GRACE_MS = 160L
+
+/**
+ * True when a click arriving at [now] is the release of a held run rather than
+ * a fresh tap. Both timestamps are [SystemClock.uptimeMillis] values; 0 means
+ * no held step has been recorded.
+ */
+internal fun isHeldRelease(lastRepeatAt: Long, now: Long): Boolean =
+    lastRepeatAt != 0L && now - lastRepeatAt <= SCRUB_RELEASE_GRACE_MS
+
+/**
  * One scrubber arrow. A tap steps once on release, exactly like before;
  * keeping the finger down starts repeating after [SCRUB_HOLD_DELAY_MS] and
  * keeps accelerating, so trimming a two-hour recording does not mean dozens
- * of taps. The click is ignored when the hold already stepped, otherwise
- * releasing would tack one extra step onto the run.
+ * of taps. The click that ends a hold is ignored so releasing does not tack
+ * one extra step onto the run.
+ *
+ * The ignore test is a timestamp, not a boolean. A boolean has to be cleared
+ * when the next press starts, and that clearing runs in a [LaunchedEffect]
+ * keyed on the pressed state: on a quick tap during a janky frame the press
+ * and release can both land before a recomposition, the effect never sees the
+ * press, and the flag stays set — which used to swallow every later tap. A
+ * timestamp expires on its own, so a missed press can only ever cost the one
+ * click that already happened.
  */
 @Composable
 private fun ScrubStepButton(
@@ -948,12 +973,11 @@ private fun ScrubStepButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    var repeated by remember { mutableStateOf(false) }
+    // Uptime of the last step a held arrow produced; 0 means "not holding".
+    val lastRepeatAt = remember { AtomicLong(0L) }
     LaunchedEffect(pressed, enabled) {
         if (!pressed || !enabled) return@LaunchedEffect
-        repeated = false
         delay(SCRUB_HOLD_DELAY_MS)
-        repeated = true
         // Track the index locally: the parent's recomposition lands after the
         // delay, so reading `shown` back right away would still see the old
         // index and stop after a single repeat.
@@ -964,12 +988,22 @@ private fun ScrubStepButton(
             if (next == at) break
             at = next
             onIndexChange(next)
+            lastRepeatAt.set(SystemClock.uptimeMillis())
             delay(interval)
             interval = nextScrubInterval(interval)
         }
     }
     TextButton(
-        onClick = { if (!repeated) onIndexChange(stepScrubIndex(points, shown, direction)) },
+        onClick = {
+            val last = lastRepeatAt.get()
+            if (isHeldRelease(last, SystemClock.uptimeMillis())) {
+                // Release of a hold: consume the marker so the next tap is
+                // never mistaken for another release.
+                lastRepeatAt.set(0L)
+            } else {
+                onIndexChange(stepScrubIndex(points, shown, direction))
+            }
+        },
         enabled = enabled,
         contentPadding = PaddingValues(horizontal = 8.dp),
         interactionSource = interaction,
