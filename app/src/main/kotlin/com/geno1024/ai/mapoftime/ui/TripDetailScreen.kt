@@ -221,6 +221,12 @@ fun TripDetailScreen(
         }
     }
 
+    // While trimming, zoom to the end being worked on so the user can pick
+    // points there; as the cut moves the window follows the discarded region.
+    val trimFocusBounds = remember(trimming, trimSide, cutIndex, points) {
+        if (!trimming) null else trimFocusWindow(points, cutIndex, trimSide)
+    }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -320,6 +326,7 @@ fun TripDetailScreen(
                     splitting || adjustingMark != null -> { index -> splitIndex = index }
                     else -> null
                 },
+                focusBounds = trimFocusBounds,
             )
             if (!trimming && !splitting && adjustingMark == null) {
                 selectedLeg?.let { leg ->
