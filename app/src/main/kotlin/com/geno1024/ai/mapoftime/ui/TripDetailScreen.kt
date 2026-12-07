@@ -3,6 +3,7 @@ package com.geno1024.ai.mapoftime.ui
 import android.os.SystemClock
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
@@ -115,6 +118,10 @@ fun TripDetailScreen(
     var splittingBusy by remember { mutableStateOf(false) }
     var adjustingMark by remember(tripId) { mutableStateOf<Long?>(null) }
     var markBusy by remember { mutableStateOf(false) }
+    var playbackActive by remember(tripId) { mutableStateOf(false) }
+    var playbackRunning by remember(tripId) { mutableStateOf(false) }
+    var playbackMs by remember(tripId) { mutableStateOf(0L) }
+    var playbackSpeed by remember(tripId) { mutableStateOf(1f) }
 
     LaunchedEffect(tripId, reload) {
         val tripValue = viewModel.trip(tripId)
@@ -147,6 +154,33 @@ fun TripDetailScreen(
     // the two points, and the leg only says which way this trip went.
     LaunchedEffect(selectedLeg, reload) {
         selectedEdge = selectedLeg?.edgeId?.let { viewModel.edge(it) }
+    }
+
+    // Replay advances by wall-clock delta * speed, so 10x really means 10x and
+    // a dropped frame just makes a longer step instead of slowing the clock.
+    LaunchedEffect(playbackActive, playbackRunning, playbackSpeed, points) {
+        if (!playbackActive || !playbackRunning || points.size < 2) return@LaunchedEffect
+        var lastNanos = 0L
+        var ms = playbackMs
+        val end = points.last().t
+        while (true) {
+            val reachedEnd = withFrameNanos { nanos ->
+                if (lastNanos == 0L) {
+                    lastNanos = nanos
+                    false
+                } else {
+                    val deltaMs = ((nanos - lastNanos) / 1_000_000L).coerceAtMost(200L)
+                    lastNanos = nanos
+                    ms = (ms + playbackAdvance(deltaMs, playbackSpeed)).coerceAtMost(end)
+                    playbackMs = ms
+                    ms >= end
+                }
+            }
+            if (reachedEnd) {
+                playbackRunning = false
+                break
+            }
+        }
     }
     val selectedIdentity = remember(selectedLeg, identities) {
         selectedLeg?.let { leg ->
@@ -227,6 +261,13 @@ fun TripDetailScreen(
         if (!trimming) null else trimFocusWindow(points, cutIndex, trimSide)
     }
 
+    val activePlaybackFrame = remember(playbackActive, playbackMs, points) {
+        if (!playbackActive) null else playbackFrame(points, playbackMs)
+    }
+    val playbackFocusBounds = remember(activePlaybackFrame) {
+        activePlaybackFrame?.let { playbackFocusWindow(it.at) }
+    }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -297,6 +338,34 @@ fun TripDetailScreen(
             title = stringResource(R.string.trip_detail_title),
             subtitle = trip?.let { formatDateTime(it.startedAt) },
             onBack = onBack,
+            actions = {
+                if (points.size >= 2) {
+                    TextButton(
+                        onClick = {
+                            if (playbackActive) {
+                                playbackActive = false
+                                playbackRunning = false
+                            } else {
+                                playbackActive = true
+                                playbackRunning = true
+                                playbackMs = points.first().t
+                                trimming = false
+                                splitting = false
+                                adjustingMark = null
+                                cutIndex = null
+                                selectedLegId = null
+                                scope.launch { listState.animateScrollToItem(0) }
+                            }
+                        },
+                    ) {
+                        Text(
+                            stringResource(
+                                if (playbackActive) R.string.trip_playback_stop else R.string.trip_playback,
+                            ),
+                        )
+                    }
+                }
+            },
         )
 
         // Pinned: the map and the selected leg stay in place while the list
@@ -312,6 +381,9 @@ fun TripDetailScreen(
                 tracks = tracks,
                 modifier = Modifier.fillMaxSize(),
                 markers = when {
+                    playbackActive -> activePlaybackFrame?.let {
+                        listOf(MapMarker(it.at, emphasized = true))
+                    } ?: emptyList()
                     trimming -> trimMarkers
                     splitting || adjustingMark != null -> splitMarkers
                     else -> markers
@@ -320,15 +392,19 @@ fun TripDetailScreen(
                 basemap = settings.basemap,
                 customTileUrl = settings.customTileUrl,
                 customTilesGcj02 = settings.customTilesGcj02,
-                highlight = cutPath ?: selectedTrack,
+                highlight = when {
+                    playbackActive -> activePlaybackFrame?.path
+                    else -> cutPath ?: selectedTrack
+                },
                 onMarkerTap = when {
+                    playbackActive -> null
                     trimming -> { index -> cutIndex = index }
                     splitting || adjustingMark != null -> { index -> splitIndex = index }
                     else -> null
                 },
-                focusBounds = trimFocusBounds,
+                focusBounds = playbackFocusBounds ?: trimFocusBounds,
             )
-            if (!trimming && !splitting && adjustingMark == null) {
+            if (!trimming && !splitting && adjustingMark == null && !playbackActive) {
                 selectedLeg?.let { leg ->
                     LegOverlay(
                         leg = leg,
@@ -422,6 +498,71 @@ fun TripDetailScreen(
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Text(stringResource(R.string.trip_split_confirm))
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (playbackActive && points.size >= 2) {
+                item {
+                    val start = points.first().t
+                    val end = points.last().t
+                    val duration = (end - start).coerceAtLeast(1L)
+                    val current = playbackMs.coerceIn(start, end)
+                    SectionCard(
+                        title = stringResource(R.string.trip_playback),
+                        subtitle = stringResource(R.string.trip_playback_hint),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = formatDuration(current - start),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = formatDuration(end - start),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Slider(
+                            value = (current - start).toFloat(),
+                            valueRange = 0f..duration.toFloat(),
+                            onValueChange = { value ->
+                                playbackRunning = false
+                                playbackMs = start + value.toLong()
+                            },
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (playbackMs >= end) playbackMs = start
+                                    playbackRunning = !playbackRunning
+                                },
+                            ) {
+                                Text(
+                                    stringResource(
+                                        if (playbackRunning) R.string.trip_playback_pause
+                                        else R.string.trip_playback_play,
+                                    ),
+                                )
+                            }
+                            PLAYBACK_SPEEDS.forEach { speed ->
+                                FilterChip(
+                                    selected = playbackSpeed == speed,
+                                    onClick = { playbackSpeed = speed },
+                                    label = { Text("${speed.toInt()}x") },
+                                )
                             }
                         }
                     }
@@ -761,6 +902,8 @@ fun TripDetailScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = {
+                                playbackActive = false
+                                playbackRunning = false
                                 trimSide = TrimSide.HEAD
                                 trimming = true
                                 splitting = false
@@ -777,6 +920,8 @@ fun TripDetailScreen(
                         }
                         OutlinedButton(
                             onClick = {
+                                playbackActive = false
+                                playbackRunning = false
                                 trimSide = TrimSide.TAIL
                                 trimming = true
                                 splitting = false
@@ -791,6 +936,8 @@ fun TripDetailScreen(
                         }
                         OutlinedButton(
                             onClick = {
+                                playbackActive = false
+                                playbackRunning = false
                                 splitting = true
                                 trimming = false
                                 adjustingMark = null

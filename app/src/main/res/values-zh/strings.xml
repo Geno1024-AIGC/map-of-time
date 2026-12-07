@@ -196,6 +196,11 @@
     <string name="trip_split_pick">还没选切点——在轨迹上点一个点。</string>
     <string name="trip_split_summary">切点时间：%1$s</string>
     <string name="trip_split_confirm">添加并重算</string>
+    <string name="trip_playback">行程回放</string>
+    <string name="trip_playback_stop">停止回放</string>
+    <string name="trip_playback_play">播放</string>
+    <string name="trip_playback_pause">暂停</string>
+    <string name="trip_playback_hint">拖动时间轴定位，暂停后更好微调；走过的轨迹会保持高亮。</string>
     <string name="trip_scrub_previous">上一个点</string>
     <string name="trip_scrub_next">下一个点</string>
     <string name="trips_select">选择</string>

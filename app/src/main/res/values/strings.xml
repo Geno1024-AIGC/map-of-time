@@ -196,6 +196,11 @@
     <string name="trip_split_pick">No cut point selected yet — tap a dot on the track.</string>
     <string name="trip_split_summary">Cut at: %1$s</string>
     <string name="trip_split_confirm">Add &amp; re-analyse</string>
+    <string name="trip_playback">Replay</string>
+    <string name="trip_playback_stop">Stop replay</string>
+    <string name="trip_playback_play">Play</string>
+    <string name="trip_playback_pause">Pause</string>
+    <string name="trip_playback_hint">Drag to scrub; pause first for fine control. The marker keeps the passed track lit.</string>
     <string name="trip_scrub_previous">Previous fix</string>
     <string name="trip_scrub_next">Next fix</string>
     <string name="trips_select">Select</string>
