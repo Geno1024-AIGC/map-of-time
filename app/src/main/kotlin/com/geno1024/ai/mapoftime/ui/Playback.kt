@@ -51,7 +51,7 @@ internal fun playbackFocusWindow(at: LatLon): Bounds {
 }
 
 /** Speeds the replay can run at; 1x is real time. */
-internal val PLAYBACK_SPEEDS = listOf(1f, 2f, 5f, 10f, 30f)
+internal val PLAYBACK_SPEEDS = listOf(1f, 2f, 5f, 10f, 30f, 60f, 120f)
 
 /** Real milliseconds advanced per tick at [speed] over [tickMs] of wall time. */
 internal fun playbackAdvance(tickMs: Long, speed: Float): Long =
