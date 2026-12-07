@@ -55,6 +55,12 @@ private val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 fun formatDateTime(epochMs: Long): String =
     dateTimeFormatter.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
 
+private val dateTimeSecondsFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+
+/** Same as [formatDateTime] but to the second, for the running replay clock. */
+fun formatDateTimeSeconds(epochMs: Long): String =
+    dateTimeSecondsFormatter.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
+
 /**
  * `2027-02-06 Sat` — a holiday is typed as a date, so the weekday is what the
  * user actually checks before pressing add.

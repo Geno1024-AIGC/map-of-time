@@ -336,7 +336,12 @@ fun TripDetailScreen(
     Column(modifier = modifier.fillMaxSize()) {
         ScreenHeader(
             title = stringResource(R.string.trip_detail_title),
-            subtitle = trip?.let { formatDateTime(it.startedAt) },
+            subtitle = trip?.let { tripValue ->
+                // While replaying, the header clock is the moment being
+                // replayed; stopped, it goes back to when the trip started.
+                activePlaybackFrame?.let { frame -> formatDateTimeSeconds(frame.t) }
+                    ?: formatDateTime(tripValue.startedAt)
+            },
             onBack = onBack,
             actions = {
                 if (points.size >= 2) {
