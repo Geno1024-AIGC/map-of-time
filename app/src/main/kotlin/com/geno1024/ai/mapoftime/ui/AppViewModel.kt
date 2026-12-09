@@ -255,6 +255,15 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         container.repository.trip(id)
     }
 
+    /**
+     * Fresh trip rows for the hidden surgery tools in Settings. The dashboard
+     * cache can be stale after recording, and a tool must not offer a trip that
+     * was already deleted or hide one that just finished.
+     */
+    suspend fun toolTrips(): List<Trip> = withContext(container.dbDispatcher) {
+        container.repository.trips()
+    }
+
     suspend fun legs(tripId: Long): List<Leg> = withContext(container.dbDispatcher) {
         container.repository.legs(tripId)
     }
@@ -612,6 +621,31 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
             container.repository.trimTripHead(tripId, dropCount)
         }
         return analyze(tripId)
+    }
+
+    /**
+     * Cuts one finished trip in two at a fix, then rebuilds both halves.
+     * Returns the new trip's id, or null when the cut is not possible.
+     */
+    suspend fun splitTripInTwo(tripId: Long, cutIndex: Int): Long? {
+        val newTripId = withContext(container.dbDispatcher) {
+            container.repository.splitTrip(tripId, cutIndex)
+        } ?: return null
+        analyzeAll(listOf(tripId, newTripId))
+        return newTripId
+    }
+
+    /**
+     * Joins two finished trips of the same mode into one, then rebuilds the
+     * legs, distance and end time from the combined fixes. Returns the kept
+     * trip's id, or null when they cannot merge.
+     */
+    suspend fun mergeTrips(firstId: Long, secondId: Long): Long? {
+        val keptId = withContext(container.dbDispatcher) {
+            container.repository.mergeTrips(firstId, secondId)
+        } ?: return null
+        analyze(keptId)
+        return keptId
     }
 
     /** Changes the mode and re-runs the analysis with that mode's thresholds. */

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
@@ -60,6 +62,8 @@ import com.geno1024.ai.mapoftime.core.parseHolidayBlock
 import com.geno1024.ai.mapoftime.core.parseHolidayDates
 import com.geno1024.ai.mapoftime.data.AppMode
 import com.geno1024.ai.mapoftime.data.DangerCounts
+import com.geno1024.ai.mapoftime.data.Trip
+import com.geno1024.ai.mapoftime.data.TripStatus
 import com.geno1024.ai.mapoftime.update.Mirrors
 import com.geno1024.ai.mapoftime.update.UpdateError
 import com.geno1024.ai.mapoftime.update.UpdateState
@@ -99,7 +103,11 @@ private enum class DangerAction {
 }
 
 @Composable
-fun SettingsScreen(viewModel: AppViewModel, modifier: Modifier = Modifier) {
+fun SettingsScreen(
+    viewModel: AppViewModel,
+    onOpenTripForSplit: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by viewModel.settings.state.collectAsStateWithLifecycle()
@@ -113,6 +121,14 @@ fun SettingsScreen(viewModel: AppViewModel, modifier: Modifier = Modifier) {
     var confirmDanger by remember { mutableStateOf<DangerAction?>(null) }
     // Destructive actions stay out of the way until the user asks for them.
     var dangerExpanded by remember { mutableStateOf(false) }
+    // Hidden trip surgery: splitting one trip and joining two. The list is
+    // loaded from disk when a picker opens, not reused from the dashboard.
+    var splitPickerOpen by remember { mutableStateOf(false) }
+    var mergePickerOpen by remember { mutableStateOf(false) }
+    var toolTrips by remember { mutableStateOf<List<Trip>?>(null) }
+    var mergeSelected by remember { mutableStateOf(emptySet<Long>()) }
+    var tripToolsBusy by remember { mutableStateOf(false) }
+    var tripToolsMessage by remember { mutableStateOf<String?>(null) }
     // Hoisted: reading resources through LocalContext inside a click handler is
     // not configuration-aware and would survive a locale change with stale text.
     val clearedText = stringResource(R.string.settings_cleared)
@@ -125,6 +141,8 @@ fun SettingsScreen(viewModel: AppViewModel, modifier: Modifier = Modifier) {
     val dangerRoadNamesDoneFormat = stringResource(R.string.settings_danger_road_names_done)
     val dangerTripsDoneFormat = stringResource(R.string.settings_danger_trips_done)
     val dangerAllDoneText = stringResource(R.string.settings_danger_all_done)
+    val mergeDoneText = stringResource(R.string.settings_trip_tools_merge_done)
+    val mergeFailedText = stringResource(R.string.settings_trip_tools_merge_failed)
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -453,6 +471,68 @@ fun SettingsScreen(viewModel: AppViewModel, modifier: Modifier = Modifier) {
                 },
             )
 
+            // Small, deliberate, and easy to miss: these two operations rewrite
+            // trip identity, so they live at the bottom next to the Danger
+            // Zone instead of in the normal trip flow.
+            SectionCard(
+                title = stringResource(R.string.settings_trip_tools),
+                subtitle = stringResource(R.string.settings_trip_tools_desc),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            tripToolsMessage = null
+                            mergeSelected = emptySet()
+                            toolTrips = null
+                            splitPickerOpen = true
+                            scope.launch { toolTrips = viewModel.toolTrips() }
+                        },
+                        enabled = !tripToolsBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.settings_trip_tools_split))
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            tripToolsMessage = null
+                            mergeSelected = emptySet()
+                            toolTrips = null
+                            mergePickerOpen = true
+                            scope.launch { toolTrips = viewModel.toolTrips() }
+                        },
+                        enabled = !tripToolsBusy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.settings_trip_tools_merge))
+                    }
+                }
+                if (tripToolsBusy) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = stringResource(R.string.settings_trip_tools_busy),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                tripToolsMessage?.let { text ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
             // Red on red on purpose: this is the one card the user should
             // notice but not trigger by accident, hence collapsed by default.
             Surface(
@@ -591,6 +671,168 @@ fun SettingsScreen(viewModel: AppViewModel, modifier: Modifier = Modifier) {
                         Text(stringResource(R.string.action_cancel))
                     }
                 },
+            )
+        }
+
+        if (splitPickerOpen) {
+            val candidates = toolTrips?.filter {
+                it.status != TripStatus.RECORDING && it.pointCount >= 3
+            }
+            AlertDialog(
+                onDismissRequest = { splitPickerOpen = false },
+                title = { Text(stringResource(R.string.settings_trip_tools_split)) },
+                text = {
+                    when {
+                        toolTrips == null -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        }
+                        candidates.isNullOrEmpty() -> Text(
+                            stringResource(R.string.settings_trip_tools_none),
+                        )
+                        else -> Column(
+                            modifier = Modifier
+                                .heightIn(max = 360.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_trip_tools_split_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            candidates.forEach { trip ->
+                                TripToolRow(trip = trip) {
+                                    splitPickerOpen = false
+                                    onOpenTripForSplit(trip.id)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { splitPickerOpen = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
+
+        if (mergePickerOpen) {
+            val candidates = toolTrips?.filter {
+                it.status != TripStatus.RECORDING && it.pointCount >= 2
+            }
+            val selectedTrips = candidates.orEmpty().filter { it.id in mergeSelected }
+            val canMerge = selectedTrips.size == 2 &&
+                selectedTrips[0].mode == selectedTrips[1].mode
+            AlertDialog(
+                onDismissRequest = { mergePickerOpen = false },
+                title = { Text(stringResource(R.string.settings_trip_tools_merge)) },
+                text = {
+                    when {
+                        toolTrips == null -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        }
+                        candidates.isNullOrEmpty() -> Text(
+                            stringResource(R.string.settings_trip_tools_none),
+                        )
+                        else -> Column(
+                            modifier = Modifier
+                                .heightIn(max = 360.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_trip_tools_merge_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            candidates.forEach { trip ->
+                                TripToolRow(
+                                    trip = trip,
+                                    selected = trip.id in mergeSelected,
+                                ) {
+                                    mergeSelected = if (trip.id in mergeSelected) {
+                                        mergeSelected - trip.id
+                                    } else {
+                                        mergeSelected + trip.id
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = canMerge && !tripToolsBusy,
+                        onClick = {
+                            if (selectedTrips.size != 2) return@TextButton
+                            val pair = selectedTrips
+                            mergePickerOpen = false
+                            mergeSelected = emptySet()
+                            tripToolsBusy = true
+                            scope.launch {
+                                val kept = viewModel.mergeTrips(pair[0].id, pair[1].id)
+                                tripToolsBusy = false
+                                tripToolsMessage = if (kept != null) mergeDoneText else mergeFailedText
+                                reloadDangerCounts()
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.settings_trip_tools_merge_confirm))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { mergePickerOpen = false }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
+        }
+    }
+}
+
+/** One trip in the hidden surgery pickers. */
+@Composable
+private fun TripToolRow(
+    trip: Trip,
+    selected: Boolean? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selected != null) {
+            Checkbox(checked = selected, onCheckedChange = { onClick() })
+            Spacer(Modifier.size(4.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = formatDateTime(trip.startedAt),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = stringResource(
+                    R.string.settings_trip_tools_meta,
+                    modeLabel(trip.mode),
+                    formatDuration(trip.durationMs),
+                    formatDistance(trip.distanceM),
+                    trip.pointCount,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

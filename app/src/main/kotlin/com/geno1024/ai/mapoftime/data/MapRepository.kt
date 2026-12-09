@@ -391,6 +391,119 @@ class MapRepository(private val helper: MapDb) {
         return removed
     }
 
+    // ---------------------------------------------------- split and merge
+
+    /**
+     * Cuts one recording into two at [cutIndex]. The cut fix stays in both
+     * halves, so the first trip ends exactly when the second begins. Points,
+     * marks and the note follow the halves; the caller must re-analyse both
+     * trips afterwards, which rebuilds legs, distance and end times.
+     *
+     * Returns the new trip's id, or null when the trip is still recording or
+     * either half would have fewer than two fixes.
+     */
+    fun splitTrip(tripId: Long, cutIndex: Int): Long? = db.transaction {
+        val trip = trip(tripId) ?: return@transaction null
+        if (trip.status == TripStatus.RECORDING) return@transaction null
+        val all = points(tripId)
+        val plan = splitTripPlan(cutIndex, all.size) ?: return@transaction null
+        val boundary = all[plan.cutIndex]
+
+        val newTripId = insert(
+            "trips",
+            null,
+            ContentValues().apply {
+                put("mode", trip.mode.id)
+                put("started_at", boundary.t)
+                put("distance_m", 0.0)
+                put("point_count", plan.secondCount)
+                put("status", TripStatus.FINISHED.name)
+                trip.note?.let { put("note", it) }
+            },
+        )
+
+        all.drop(plan.cutIndex).forEachIndexed { index, point ->
+            appendPoint(newTripId, index, point)
+        }
+        db.delete(
+            "points",
+            "trip_id = ? AND seq > ?",
+            arrayOf(tripId.toString(), plan.cutIndex.toString()),
+        )
+        db.update(
+            "trips",
+            ContentValues().apply { put("point_count", plan.firstCount) },
+            "id = ?",
+            arrayOf(tripId.toString()),
+        )
+
+        // A mark exactly on the cut is redundant: the trip boundary already
+        // splits there. Earlier marks stay with the first trip, later ones
+        // move with the fixes they belong to.
+        db.delete("marks", "trip_id = ? AND t = ?", arrayOf(tripId.toString(), boundary.t.toString()))
+        db.update(
+            "marks",
+            ContentValues().apply { put("trip_id", newTripId) },
+            "trip_id = ? AND t > ?",
+            arrayOf(tripId.toString(), boundary.t.toString()),
+        )
+        newTripId
+    }
+
+    /**
+     * Joins two finished trips of the same mode into one continuous timeline.
+     * Fixes are ordered by time, so the earlier trip provides the identity and
+     * the start time; marks from both sides are kept. The second trip row is
+     * deleted (its fixes already live in the kept trip). The caller must
+     * re-analyse the kept trip afterwards.
+     *
+     * Returns the kept trip's id, or null when the two trips cannot merge.
+     */
+    fun mergeTrips(firstId: Long, secondId: Long): Long? = db.transaction {
+        if (firstId == secondId) return@transaction null
+        val a = trip(firstId) ?: return@transaction null
+        val b = trip(secondId) ?: return@transaction null
+        if (a.status == TripStatus.RECORDING || b.status == TripStatus.RECORDING) {
+            return@transaction null
+        }
+        if (a.mode != b.mode) return@transaction null
+        val (keep, gone) = if (a.startedAt <= b.startedAt) a to b else b to a
+        val keepPoints = points(keep.id)
+        val gonePoints = points(gone.id)
+        if (keepPoints.size < 2 || gonePoints.size < 2) return@transaction null
+
+        // Rewrite the kept trip's fixes in time order: the two recordings may
+        // overlap slightly, and the segmenter expects a chronological seq.
+        val merged = (keepPoints + gonePoints).sortedBy { it.t }
+        db.delete("points", "trip_id = ?", arrayOf(keep.id.toString()))
+        merged.forEachIndexed { index, point ->
+            appendPoint(keep.id, index, point)
+        }
+
+        val marks = (marks(keep.id) + marks(gone.id)).distinct().sorted()
+        db.delete("marks", "trip_id = ?", arrayOf(keep.id.toString()))
+        marks.forEach { addMark(keep.id, it) }
+
+        // The second trip's note would otherwise vanish with its row; keep
+        // both, one per line, and let the user tidy it in the trip detail.
+        val note = listOfNotNull(keep.note, gone.note)
+            .distinct()
+            .joinToString("\n")
+            .ifEmpty { null }
+        db.update(
+            "trips",
+            ContentValues().apply {
+                put("started_at", merged.first().t)
+                put("point_count", merged.size)
+                put("note", note)
+            },
+            "id = ?",
+            arrayOf(keep.id.toString()),
+        )
+        db.delete("trips", "id = ?", arrayOf(gone.id.toString()))
+        keep.id
+    }
+
     // ----------------------------------------------------------- legs
 
     fun replaceLegs(tripId: Long, legs: List<PendingLeg>) {

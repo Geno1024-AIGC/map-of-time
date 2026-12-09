@@ -78,6 +78,8 @@ fun TripDetailScreen(
     tripId: Long,
     onBack: () -> Unit,
     onEditLeg: (Long, Long) -> Unit = { _, _ -> },
+    /** Opened from the hidden split tool: start with the cut picker showing. */
+    startSplitInto: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
@@ -85,6 +87,8 @@ fun TripDetailScreen(
     val settings by viewModel.settings.state.collectAsStateWithLifecycle()
     val analysisDoneFormat = stringResource(R.string.trip_analysis_done)
     val noPointsText = stringResource(R.string.trip_no_points)
+    val splitIntoDoneText = stringResource(R.string.trip_split_into_done)
+    val splitIntoFailedText = stringResource(R.string.trip_split_into_failed)
     val osmStatus = mapOf(
         OsmOutcome.MATCHED to stringResource(R.string.osm_matched),
         OsmOutcome.DISABLED to stringResource(R.string.osm_disabled),
@@ -113,7 +117,8 @@ fun TripDetailScreen(
     var trimSide by remember(tripId) { mutableStateOf(TrimSide.TAIL) }
     var cutIndex by remember(tripId) { mutableStateOf<Int?>(null) }
     var trimmingBusy by remember { mutableStateOf(false) }
-    var splitting by remember(tripId) { mutableStateOf(false) }
+    var splitting by remember(tripId) { mutableStateOf(startSplitInto) }
+    var splitInto by remember(tripId) { mutableStateOf(startSplitInto) }
     var splitIndex by remember(tripId) { mutableStateOf<Int?>(null) }
     var splittingBusy by remember { mutableStateOf(false) }
     var adjustingMark by remember(tripId) { mutableStateOf<Long?>(null) }
@@ -356,6 +361,7 @@ fun TripDetailScreen(
                                 playbackMs = points.first().t
                                 trimming = false
                                 splitting = false
+                                splitInto = false
                                 adjustingMark = null
                                 cutIndex = null
                                 selectedLegId = null
@@ -442,23 +448,46 @@ fun TripDetailScreen(
             if ((splitting || adjustingMark != null) && points.size >= 2) {
                 item {
                     SectionCard(
-                        title = stringResource(if (splitting) R.string.trip_split else R.string.trip_mark_adjust_title),
-                        subtitle = stringResource(if (splitting) R.string.trip_split_hint else R.string.trip_mark_adjust_hint),
+                        title = stringResource(
+                            when {
+                                adjustingMark != null -> R.string.trip_mark_adjust_title
+                                splitInto -> R.string.trip_split_into
+                                else -> R.string.trip_split
+                            },
+                        ),
+                        subtitle = stringResource(
+                            when {
+                                adjustingMark != null -> R.string.trip_mark_adjust_hint
+                                splitInto -> R.string.trip_split_into_hint
+                                else -> R.string.trip_split_hint
+                            },
+                        ),
                     ) {
                         PointScrubber(points, splitIndex, onIndexChange = { splitIndex = it })
                         val selected = splitIndex
                         if (selected == null) {
                             Text(
-                                text = stringResource(R.string.trip_split_pick),
+                                text = stringResource(
+                                    if (splitInto) R.string.trip_split_into_pick else R.string.trip_split_pick,
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         } else {
                             Text(
-                                text = stringResource(
-                                    if (splitting) R.string.trip_split_summary else R.string.trip_mark_adjust_summary,
-                                    formatDateTime(points[selected].t),
-                                ),
+                                text = if (splitInto) {
+                                    stringResource(
+                                        R.string.trip_split_into_summary,
+                                        formatDateTime(points[selected].t),
+                                        selected + 1,
+                                        points.size - selected,
+                                    )
+                                } else {
+                                    stringResource(
+                                        if (splitting) R.string.trip_split_summary else R.string.trip_mark_adjust_summary,
+                                        formatDateTime(points[selected].t),
+                                    )
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
@@ -467,6 +496,7 @@ fun TripDetailScreen(
                             OutlinedButton(
                                 onClick = {
                                     splitting = false
+                                    splitInto = false
                                     adjustingMark = null
                                     splitIndex = null
                                 },
@@ -476,14 +506,28 @@ fun TripDetailScreen(
                             }
                             Button(
                                 onClick = {
-                                    splitIndex?.let { index ->
-                                        splittingBusy = true
-                                        scope.launch {
+                                    val index = splitIndex ?: return@Button
+                                    splittingBusy = true
+                                    scope.launch {
+                                        if (splitInto && adjustingMark == null) {
+                                            val newTripId = viewModel.splitTripInTwo(tripId, index)
+                                            splittingBusy = false
+                                            if (newTripId != null) {
+                                                splitting = false
+                                                splitInto = false
+                                                splitIndex = null
+                                                message = splitIntoDoneText
+                                                reload += 1
+                                            } else {
+                                                message = splitIntoFailedText
+                                            }
+                                        } else {
                                             val result = adjustingMark?.let { old ->
                                                 viewModel.moveSplitAt(tripId, old, points[index].t)
                                             } ?: viewModel.splitTripAt(tripId, points[index].t)
                                             splittingBusy = false
                                             splitting = false
+                                            splitInto = false
                                             adjustingMark = null
                                             splitIndex = null
                                             message = result?.let {
@@ -502,7 +546,15 @@ fun TripDetailScreen(
                                 enabled = splitIndex != null && !splittingBusy,
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(stringResource(R.string.trip_split_confirm))
+                                Text(
+                                    stringResource(
+                                        if (splitInto && adjustingMark == null) {
+                                            R.string.trip_split_into_confirm
+                                        } else {
+                                            R.string.trip_split_confirm
+                                        },
+                                    ),
+                                )
                             }
                         }
                     }
@@ -735,6 +787,7 @@ fun TripDetailScreen(
                                                 ?: return@TextButton
                                             trimming = false
                                             splitting = false
+                                            splitInto = false
                                             adjustingMark = t
                                             splitIndex = nearest
                                             scope.launch { listState.animateScrollToItem(0) }
@@ -912,6 +965,7 @@ fun TripDetailScreen(
                                 trimSide = TrimSide.HEAD
                                 trimming = true
                                 splitting = false
+                                splitInto = false
                                 adjustingMark = null
                                 cutIndex = null
                                 selectedLegId = null
@@ -930,6 +984,7 @@ fun TripDetailScreen(
                                 trimSide = TrimSide.TAIL
                                 trimming = true
                                 splitting = false
+                                splitInto = false
                                 adjustingMark = null
                                 cutIndex = null
                                 selectedLegId = null
@@ -945,6 +1000,7 @@ fun TripDetailScreen(
                                 playbackRunning = false
                                 splitting = true
                                 trimming = false
+                                splitInto = false
                                 adjustingMark = null
                                 splitIndex = null
                                 selectedLegId = null

@@ -122,6 +122,8 @@ fun App(viewModel: AppViewModel, appMode: AppMode = AppMode.CLASSIC) {
             val route = detail
             val tripId = route?.takeIf { it.startsWith("trip:") }
                 ?.removePrefix("trip:")?.toLongOrNull()
+            val splitTripId = route?.takeIf { it.startsWith("tripSplit:") }
+                ?.removePrefix("tripSplit:")?.toLongOrNull()
             val edgeId = route?.takeIf { it.startsWith("edge:") }
                 ?.substringAfter(':')?.toLongOrNull()
             val legRoute = route?.takeIf { it.startsWith("tripLeg:") }?.removePrefix("tripLeg:")
@@ -139,6 +141,15 @@ fun App(viewModel: AppViewModel, appMode: AppMode = AppMode.CLASSIC) {
                         tripId = tripId,
                         onBack = closeDetail,
                         onEditLeg = { tId, lId -> pushDetail("tripLeg:$tId:$lId") },
+                        modifier = Modifier.padding(padding),
+                    )
+
+                    splitTripId != null -> TripDetailScreen(
+                        viewModel = viewModel,
+                        tripId = splitTripId,
+                        onBack = closeDetail,
+                        onEditLeg = { tId, lId -> pushDetail("tripLeg:$tId:$lId") },
+                        startSplitInto = true,
                         modifier = Modifier.padding(padding),
                     )
 
@@ -181,6 +192,7 @@ fun App(viewModel: AppViewModel, appMode: AppMode = AppMode.CLASSIC) {
 
                         Tab.SETTINGS -> SettingsScreen(
                             viewModel = viewModel,
+                            onOpenTripForSplit = { id -> detail = "tripSplit:$id" },
                             modifier = Modifier.padding(padding),
                         )
                     }
