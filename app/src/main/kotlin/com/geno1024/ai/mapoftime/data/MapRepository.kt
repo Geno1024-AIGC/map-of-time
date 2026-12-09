@@ -227,6 +227,8 @@ class MapRepository(private val helper: MapDb) {
         var tripsAdded = 0
         var tripsSkipped = 0
         var legsAdded = 0
+        var fixesAdded = 0
+        var marksAdded = 0
         for (trip in bundle.trips) {
             if (tripExists(trip.mode, trip.startedAt, trip.endedAt)) {
                 tripsSkipped++
@@ -240,11 +242,38 @@ class MapRepository(private val helper: MapDb) {
                     put("started_at", trip.startedAt)
                     trip.endedAt?.let { put("ended_at", it) }
                     put("distance_m", trip.distanceM)
-                    put("point_count", 0)
-                    put("status", trip.status.name)
+                    put("point_count", trip.fixes.size)
+                    // A recording imported from a file cannot still be recording
+                    // in this process; treating it as interrupted lets the
+                    // startup recovery and the analyzer pick it up normally.
+                    put(
+                        "status",
+                        if (trip.status == TripStatus.RECORDING) TripStatus.INTERRUPTED.name
+                        else trip.status.name,
+                    )
                     trip.note?.let { put("note", it) }
                 },
             )
+            // Raw fixes come from a complete backup. Keeping them means the
+            // restored trip can still be trimmed, split or re-analysed.
+            trip.fixes.forEachIndexed { index, fix ->
+                appendPoint(
+                    tripId,
+                    index,
+                    TrackPoint(
+                        t = fix.t,
+                        at = LatLon(fix.lat, fix.lon),
+                        accuracy = fix.accuracy,
+                        speed = fix.speed,
+                        bearing = fix.bearing,
+                    ),
+                )
+                fixesAdded++
+            }
+            trip.marks.forEach { mark ->
+                addMark(tripId, mark)
+                marksAdded++
+            }
             trip.legs.forEachIndexed { index, leg ->
                 insert(
                     "legs",
@@ -277,7 +306,20 @@ class MapRepository(private val helper: MapDb) {
             tripsSkipped = tripsSkipped,
             legsAdded = legsAdded,
             segmentsAdded = segmentsAdded,
+            fixesAdded = fixesAdded,
+            marksAdded = marksAdded,
         )
+    }
+
+    /**
+     * Restores a complete backup: the current database content is cleared and
+     * the backup is imported in the same transaction, so a malformed file
+     * cannot leave the app with half of each data set. Settings are applied by
+     * the caller, because they live outside SQLite.
+     */
+    fun restoreBundle(bundle: ImportBundle): ImportResult = db.transaction {
+        clearAllData()
+        importBundle(bundle)
     }
 
     fun points(tripId: Long): List<TrackPoint> =
@@ -1593,6 +1635,8 @@ data class ImportResult(
     val tripsSkipped: Int,
     val legsAdded: Int,
     val segmentsAdded: Int,
+    val fixesAdded: Int = 0,
+    val marksAdded: Int = 0,
 )
 
 data class ExportSample(    val mode: String,

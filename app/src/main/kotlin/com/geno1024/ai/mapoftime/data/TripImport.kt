@@ -7,6 +7,14 @@ import org.json.JSONObject
 
 const val EXPORT_FORMAT = "map-of-time/5"
 
+/**
+ * A complete backup: the export above plus the raw fixes, manual marks,
+ * road lists at points and the user's settings. It is deliberately a different
+ * version from [EXPORT_FORMAT] so an older app refuses it as a whole instead of
+ * silently dropping the parts it does not understand.
+ */
+const val BACKUP_FORMAT = "map-of-time/6"
+
 data class ImportedEdge(
     val key: String,
     val mode: TripMode,
@@ -68,6 +76,15 @@ data class ImportedLeg(
     val segmentKey: String? get() = edgeKey
 }
 
+data class ImportedFix(
+    val t: Long,
+    val lat: Double,
+    val lon: Double,
+    val accuracy: Double,
+    val speed: Double? = null,
+    val bearing: Double? = null,
+)
+
 data class ImportedTrip(
     val mode: TripMode,
     val startedAt: Long,
@@ -76,9 +93,14 @@ data class ImportedTrip(
     val status: TripStatus,
     val note: String?,
     val legs: List<ImportedLeg>,
+    /** Raw fixes from a complete backup; empty for an older export. */
+    val fixes: List<ImportedFix> = emptyList(),
+    /** Manual cut timestamps from a complete backup. */
+    val marks: List<Long> = emptyList(),
 )
 
 data class ImportBundle(
+    val format: String = "",
     val edges: List<ImportedEdge> = emptyList(),
     val nodes: List<ImportedNode> = emptyList(),
     val roads: List<ImportedRoad> = emptyList(),
@@ -87,6 +109,7 @@ data class ImportBundle(
     val pointRoads: List<ImportedPointRoads> = emptyList(),
     val places: List<ImportedPlace> = emptyList(),
     val trips: List<ImportedTrip> = emptyList(),
+    val settings: BackupSettings? = null,
 ) {
     val segments: List<ImportedSegment> get() = edges
     val legCount: Int get() = trips.sumOf { it.legs.size }
@@ -102,6 +125,7 @@ object TripImport {
         val junctions = root.optJSONArray("junctions").mapObjects { place(it) }
             .ifEmpty { root.optJSONArray("places").mapObjects { place(it) } }
         return ImportBundle(
+            format = format,
             edges = edges,
             nodes = root.optJSONArray("nodes").mapObjects { node(it) },
             roads = root.optJSONArray("roads").mapObjects { road(it) },
@@ -110,10 +134,16 @@ object TripImport {
             pointRoads = root.optJSONArray("pointRoads").mapObjects { pointRoads(it) },
             places = junctions,
             trips = root.optJSONArray("trips").mapObjects { trip(it) },
+            settings = if (format == BACKUP_FORMAT) {
+                BackupSettings.parse(root.optJSONObject("settings"))
+            } else {
+                null
+            },
         )
     }
 
-    private val SUPPORTED_FORMATS = setOf("map-of-time/1", "map-of-time/2", "map-of-time/3", "map-of-time/4", EXPORT_FORMAT)
+    private val SUPPORTED_FORMATS =
+        setOf("map-of-time/1", "map-of-time/2", "map-of-time/3", "map-of-time/4", EXPORT_FORMAT, BACKUP_FORMAT)
 
     private fun edge(objectValue: JSONObject): ImportedEdge? {
         val key = objectValue.optString("key").takeIf { it.isNotBlank() } ?: return null
@@ -197,6 +227,31 @@ object TripImport {
                 .getOrDefault(TripStatus.FINISHED),
             note = objectValue.optStringOrNull("note"),
             legs = objectValue.optJSONArray("legs").mapObjects { leg(it) },
+            fixes = objectValue.optJSONArray("fixes").mapObjects { fix(it) },
+            marks = objectValue.optJSONArray("marks")?.let { array ->
+                buildList {
+                    for (i in 0 until array.length()) {
+                        val mark = array.optLong(i, 0L)
+                        if (mark > 0) add(mark)
+                    }
+                }.distinct().sorted()
+            }.orEmpty(),
+        )
+    }
+
+    private fun fix(objectValue: JSONObject): ImportedFix? {
+        val t = objectValue.optLong("t", 0L)
+        if (t <= 0) return null
+        val lat = objectValue.optDouble("lat", Double.NaN)
+        val lon = objectValue.optDouble("lon", Double.NaN)
+        if (lat.isNaN() || lon.isNaN()) return null
+        return ImportedFix(
+            t = t,
+            lat = lat,
+            lon = lon,
+            accuracy = objectValue.optDouble("acc", 0.0).coerceAtLeast(0.0),
+            speed = objectValue.optDoubleOrNull("speed"),
+            bearing = objectValue.optDoubleOrNull("bearing"),
         )
     }
 

@@ -33,6 +33,8 @@ import com.geno1024.ai.mapoftime.core.freeFlowBaselineMs
 import com.geno1024.ai.mapoftime.core.groupByTrafficContext
 import com.geno1024.ai.mapoftime.core.trafficDayOf
 import com.geno1024.ai.mapoftime.data.DangerCounts
+import com.geno1024.ai.mapoftime.data.BACKUP_FORMAT
+import com.geno1024.ai.mapoftime.data.BackupSettings
 import com.geno1024.ai.mapoftime.data.Leg
 import com.geno1024.ai.mapoftime.data.MatchKind
 import com.geno1024.ai.mapoftime.data.EXPORT_FORMAT
@@ -46,6 +48,7 @@ import com.geno1024.ai.mapoftime.data.Trip
 import com.geno1024.ai.mapoftime.data.TripImport
 import com.geno1024.ai.mapoftime.data.TripStatus
 import com.geno1024.ai.mapoftime.track.Recorder
+import com.geno1024.ai.mapoftime.track.RecordingPhase
 import com.geno1024.ai.mapoftime.update.AppVersion
 import com.geno1024.ai.mapoftime.update.InstallOutcome
 import com.geno1024.ai.mapoftime.update.Mirror
@@ -842,16 +845,29 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
 
 
     /** Everything the user owns, in one portable JSON document. */
-    suspend fun exportJson(): String = withContext(container.dbDispatcher) {
+    suspend fun exportJson(): String = exportDocument(complete = false)
+
+    /**
+     * A complete backup: the same document plus raw fixes, marks, road lists at
+     * points and the settings that live outside SQLite.
+     */
+    suspend fun backupJson(): String = exportDocument(complete = true)
+
+    private suspend fun exportDocument(complete: Boolean): String = withContext(container.dbDispatcher) {
         val root = JSONObject()
-        root.put("format", EXPORT_FORMAT)
+        root.put("format", if (complete) BACKUP_FORMAT else EXPORT_FORMAT)
         root.put("exportedAt", System.currentTimeMillis())
+        if (complete) root.put("settings", BackupSettings.from(settings.state.value).toJson())
 
         val roads = repository.roads()
         val roadsById = roads.associateBy { it.id }
         val nodes = repository.nodes()
         val junctions = repository.places()
         val junctionNameById = junctions.associate { it.id to it.name }
+        // A complete backup keeps roads attached to a point even when that
+        // point is not the endpoint of any segment, so its coordinates have to
+        // travel with it too.
+        val pointRoads = if (complete) repository.pointRoads() else emptyMap()
 
         val edgeArray = JSONArray()
         val edgeKeys = HashMap<Long, String>()
@@ -903,7 +919,11 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         val referencedNodeKeys = summaries.flatMapTo(HashSet()) { listOf(it.edge.fromKey, it.edge.toKey) }
         val nodeArray = JSONArray()
         for (node in nodes) {
-            if (node.name == null && node.junctionId == null && node.ref.key !in referencedNodeKeys) continue
+            if (node.name == null && node.junctionId == null &&
+                node.ref.key !in referencedNodeKeys && node.ref.key !in pointRoads
+            ) {
+                continue
+            }
             nodeArray.put(
                 JSONObject().apply {
                     put("kind", node.ref.kind)
@@ -940,6 +960,25 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
         }
         root.put("junctions", junctionArray)
 
+        // Road lists at points are a first-class relation in the database, but
+        // the portable export only carries them as part of nodes. A complete
+        // backup keeps the exact lists so restoring does not lose a road name
+        // that was never attached to a segment.
+        if (complete) {
+            val pointRoadArray = JSONArray()
+            for ((key, names) in pointRoads) {
+                val ref = PointRef.parse(key) ?: continue
+                pointRoadArray.put(
+                    JSONObject().apply {
+                        put("kind", ref.kind)
+                        put("nodeId", ref.nodeId)
+                        put("roads", JSONArray(names))
+                    },
+                )
+            }
+            root.put("pointRoads", pointRoadArray)
+        }
+
         val tripArray = JSONArray()
         for (trip in repository.trips()) {
             val legArray = JSONArray()
@@ -972,6 +1011,23 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
                     put("status", trip.status.name)
                     put("note", trip.note)
                     put("legs", legArray)
+                    if (complete) {
+                        val fixArray = JSONArray()
+                        for (fix in repository.points(trip.id)) {
+                            fixArray.put(
+                                JSONObject().apply {
+                                    put("t", fix.t)
+                                    put("lat", fix.at.lat)
+                                    put("lon", fix.at.lon)
+                                    put("acc", fix.accuracy)
+                                    fix.speed?.let { put("speed", it) }
+                                    fix.bearing?.let { put("bearing", it) }
+                                },
+                            )
+                        }
+                        put("fixes", fixArray)
+                        put("marks", JSONArray(repository.marks(trip.id)))
+                    }
                 },
             )
         }
@@ -986,6 +1042,26 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     suspend fun importJson(json: String): ImportResult? {
         val bundle = withContext(Dispatchers.Default) { TripImport.parse(json) } ?: return null
         val result = withContext(container.dbDispatcher) { container.repository.importBundle(bundle) }
+        refresh()
+        return result
+    }
+
+    /**
+     * Restores a complete backup. Only [BACKUP_FORMAT] is accepted: an ordinary
+     * export has no raw fixes or settings, and clearing the database for it
+     * would silently turn a restore into a lossy import.
+     *
+     * Parsing happens before the database is touched, so an unknown or damaged
+     * file leaves the current data alone.
+     */
+    suspend fun restoreBackupJson(json: String): ImportResult? {
+        // The service writes into the trip tables; clearing them mid-recording
+        // would resurrect rows the recorder still believes in.
+        if (Recorder.state.value.phase != RecordingPhase.IDLE) return null
+        val bundle = withContext(Dispatchers.Default) { TripImport.parse(json) } ?: return null
+        if (bundle.format != BACKUP_FORMAT) return null
+        val result = withContext(container.dbDispatcher) { container.repository.restoreBundle(bundle) }
+        bundle.settings?.let { saved -> settings.update { saved.applyTo(it) } }
         refresh()
         return result
     }

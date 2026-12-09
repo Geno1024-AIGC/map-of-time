@@ -1,5 +1,6 @@
 package com.geno1024.ai.mapoftime.data
 
+import com.geno1024.ai.mapoftime.core.Basemap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -167,6 +168,61 @@ class TripImportTest {
         )
         assertNotNull(bundle)
         assertTrue(bundle!!.trips.isEmpty())
+    }
+
+    @Test
+    fun readsCompleteBackupFixesMarksAndSettings() {
+        val bundle = TripImport.parse(
+            """
+            {
+              "format":"map-of-time/6",
+              "settings":{
+                "appMode":"graph","osmMatching":false,"mapTiles":false,"basemap":"amap",
+                "overpassEndpoint":"https://example.test/overpass","osmCacheDays":30,
+                "junctionSnapMeters":45,"includePartial":true,"updateMirrorPrefix":"https://ghfast.top",
+                "customHolidays":"2026-10-01..2026-10-07",
+                "customWorkdays":["2026-10-10","2026-09-27"]
+              },
+              "trips":[{
+                "mode":"walk","startedAt":1700000000000,"endedAt":1700000600000,
+                "status":"FINISHED","legs":[],
+                "fixes":[
+                  {"t":1700000000000,"lat":39.9,"lon":116.3,"acc":5.0,"speed":1.2,"bearing":90.0},
+                  {"t":0,"lat":1,"lon":2,"acc":1}
+                ],
+                "marks":[1700000300000,1700000100000,1700000300000]
+              }]
+            }
+            """.trimIndent(),
+        )
+
+        assertNotNull(bundle)
+        bundle!!
+        assertEquals("map-of-time/6", bundle.format)
+        val settings = bundle.settings
+        assertNotNull(settings)
+        assertEquals(AppMode.GRAPH, settings!!.appMode)
+        assertEquals(Basemap.AMAP, settings.basemap)
+        assertEquals(30, settings.osmCacheDays)
+        assertEquals(45, settings.junctionSnapMeters)
+        assertEquals(2, settings.customWorkdays.size)
+        assertEquals("2026-10-10", settings.customWorkdays.maxOrNull().toString())
+
+        val trip = bundle.trips.single()
+        // A fix without a timestamp cannot be placed on the track.
+        assertEquals(1, trip.fixes.size)
+        assertEquals(1.2, trip.fixes.single().speed!!, 1e-9)
+        // Marks are deduplicated and ordered, like the recorder writes them.
+        assertEquals(listOf(1700000100000L, 1700000300000L), trip.marks)
+    }
+
+    @Test
+    fun aCompleteBackupIsNotAnOrdinaryExport() {
+        // The restore path rejects the older, lossy format on purpose.
+        val ordinary = TripImport.parse("""{"format":"map-of-time/5","trips":[]}""")
+        assertEquals(EXPORT_FORMAT, ordinary!!.format)
+        assertNull(ordinary.settings)
+        assertTrue(ordinary.trips.isEmpty())
     }
 
     @Test

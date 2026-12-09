@@ -64,6 +64,7 @@ import com.geno1024.ai.mapoftime.data.AppMode
 import com.geno1024.ai.mapoftime.data.DangerCounts
 import com.geno1024.ai.mapoftime.data.Trip
 import com.geno1024.ai.mapoftime.data.TripStatus
+import com.geno1024.ai.mapoftime.track.RecordingPhase
 import com.geno1024.ai.mapoftime.update.Mirrors
 import com.geno1024.ai.mapoftime.update.UpdateError
 import com.geno1024.ai.mapoftime.update.UpdateState
@@ -111,11 +112,19 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by viewModel.settings.state.collectAsStateWithLifecycle()
+    val recording by viewModel.recording.collectAsStateWithLifecycle()
+    // Both recording and the short post-processing step write into the trip
+    // tables, so restore stays disabled until the recorder is fully idle.
+    val recorderBusy = recording.phase != RecordingPhase.IDLE
 
     var tileCount by remember { mutableStateOf<Int?>(null) }
     var cacheMessage by remember { mutableStateOf<String?>(null) }
     var exportMessage by remember { mutableStateOf<String?>(null) }
     var importMessage by remember { mutableStateOf<String?>(null) }
+    var backupMessage by remember { mutableStateOf<String?>(null) }
+    var restoreBusy by remember { mutableStateOf(false) }
+    /** The selected backup file, waiting for the destructive confirmation. */
+    var pendingRestore by remember { mutableStateOf<String?>(null) }
     var dangerCounts by remember { mutableStateOf(DangerCounts()) }
     var dangerMessage by remember { mutableStateOf<String?>(null) }
     var confirmDanger by remember { mutableStateOf<DangerAction?>(null) }
@@ -136,6 +145,10 @@ fun SettingsScreen(
     val exportTitle = stringResource(R.string.settings_export)
     val importErrorText = stringResource(R.string.settings_import_error)
     val importDoneFormat = stringResource(R.string.settings_import_done)
+    val backupTitle = stringResource(R.string.settings_backup)
+    val backupErrorText = stringResource(R.string.settings_backup_error)
+    val restoreErrorText = stringResource(R.string.settings_restore_error)
+    val restoreDoneFormat = stringResource(R.string.settings_restore_done)
     val dangerPointDoneFormat = stringResource(R.string.settings_danger_point_names_done)
     val dangerPlacesDoneFormat = stringResource(R.string.settings_danger_places_done)
     val dangerRoadNamesDoneFormat = stringResource(R.string.settings_danger_road_names_done)
@@ -172,6 +185,31 @@ fun SettingsScreen(
                 importErrorText
             } else {
                 String.format(importDoneFormat, result.tripsAdded, result.tripsSkipped)
+            }
+        }
+    }
+
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            backupMessage = null
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                    context.contentResolver.openInputStream(uri)
+                        ?.bufferedReader()
+                        ?.use { it.readText() }
+                }.getOrNull()
+            }
+            if (text == null) {
+                backupMessage = restoreErrorText
+            } else {
+                pendingRestore = text
             }
         }
     }
@@ -397,33 +435,8 @@ fun SettingsScreen(
                                 exportMessage = exportErrorText
                                 return@launch
                             }
-                            val shared = runCatching {
-                                withContext(Dispatchers.IO) {
-                                    val dir = File(context.cacheDir, "exports")
-                                    dir.mkdirs()
-                                    val file = File(dir, "map-of-time-${System.currentTimeMillis()}.json")
-                                    file.writeText(json)
-                                    val uri = FileProvider.getUriForFile(
-                                        context,
-                                        "${context.packageName}.files",
-                                        file,
-                                    )
-                                    Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/json"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                }
-                            }.getOrNull()
-                            if (shared == null) {
+                            if (!shareJson(context, json, "map-of-time", exportTitle)) {
                                 exportMessage = exportErrorText
-                            } else {
-                                context.startActivity(
-                                    Intent.createChooser(
-                                        shared,
-                                        exportTitle,
-                                    ),
-                                )
                             }
                         }
                     },
@@ -451,6 +464,74 @@ fun SettingsScreen(
                     Text(stringResource(R.string.settings_import))
                 }
                 importMessage?.let { text ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            SectionCard(
+                title = stringResource(R.string.settings_backup),
+                subtitle = stringResource(R.string.settings_backup_desc),
+            ) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            backupMessage = null
+                            val json = runCatching { viewModel.backupJson() }.getOrNull()
+                            if (json == null) {
+                                backupMessage = backupErrorText
+                                return@launch
+                            }
+                            if (!shareJson(context, json, "map-of-time-backup", backupTitle)) {
+                                backupMessage = backupErrorText
+                            }
+                        }
+                    },
+                    enabled = !restoreBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_backup_create))
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        backupMessage = null
+                        restoreLauncher.launch(
+                            arrayOf("application/json", "text/plain", "application/octet-stream"),
+                        )
+                    },
+                    enabled = !restoreBusy && !recorderBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_restore))
+                }
+                if (recorderBusy) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.settings_restore_recording),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (restoreBusy) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = stringResource(R.string.settings_restore_busy),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                backupMessage?.let { text ->
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = text,
@@ -615,6 +696,48 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        pendingRestore?.let { json ->
+            AlertDialog(
+                onDismissRequest = { if (!restoreBusy) pendingRestore = null },
+                title = { Text(stringResource(R.string.settings_restore_confirm_title)) },
+                text = { Text(stringResource(R.string.settings_restore_confirm)) },
+                confirmButton = {
+                    TextButton(
+                        enabled = !restoreBusy,
+                        onClick = {
+                            pendingRestore = null
+                            restoreBusy = true
+                            backupMessage = null
+                            scope.launch {
+                                val result = runCatching { viewModel.restoreBackupJson(json) }.getOrNull()
+                                restoreBusy = false
+                                backupMessage = if (result == null) {
+                                    restoreErrorText
+                                } else {
+                                    String.format(restoreDoneFormat, result.tripsAdded, result.fixesAdded)
+                                }
+                                reloadDangerCounts()
+                                tileCount = viewModel.cachedTileCount()
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_restore_confirm_action),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !restoreBusy,
+                        onClick = { pendingRestore = null },
+                    ) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                },
+            )
         }
 
         confirmDanger?.let { action ->
@@ -1290,6 +1413,37 @@ private fun FieldError(text: String) {
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.error,
     )
+}
+
+/**
+ * Writes [json] to the cache and hands it to the system share sheet. The
+ * chooser is started on the caller's dispatcher; only file I/O runs on IO.
+ */
+private suspend fun shareJson(
+    context: android.content.Context,
+    json: String,
+    fileNamePrefix: String,
+    chooserTitle: String,
+): Boolean {
+    val shared = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.cacheDir, "exports")
+            dir.mkdirs()
+            val file = File(dir, "$fileNamePrefix-${System.currentTimeMillis()}.json")
+            file.writeText(json)
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.files",
+                file,
+            )
+            Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }.getOrNull()
+    } ?: return false
+    return runCatching { context.startActivity(Intent.createChooser(shared, chooserTitle)) }.isSuccess
 }
 
 @Composable
