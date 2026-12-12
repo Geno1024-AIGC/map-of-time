@@ -27,9 +27,10 @@ import com.geno1024.ai.mapoftime.data.Trip
 import com.geno1024.ai.mapoftime.ui.formatDateTimeSeconds
 import com.geno1024.ai.mapoftime.ui.formatDistanceShort
 import com.geno1024.ai.mapoftime.ui.formatDuration
-import com.geno1024.ai.mapoftime.ui.formatSpeedKmh
+import com.geno1024.ai.mapoftime.ui.formatSpeedValueKmh
 import com.geno1024.ai.mapoftime.ui.map.TileStore
 import com.geno1024.ai.mapoftime.ui.map.tileFolderName
+import com.geno1024.ai.mapoftime.ui.speedGaugeMaxKmh
 import com.geno1024.ai.mapoftime.ui.tripSpeedsMps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -39,8 +40,10 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Renders a trip into a short, silent MP4: the camera follows the marker at the
@@ -494,6 +497,9 @@ internal object TripVideoExporter {
         private val distanceText = formatDistanceShort(trip.distanceM)
         private val modeText = modeLabel
 
+        /** One dial range for the whole clip, so the gauge never rescales mid-replay. */
+        private val gaugeMaxKmh = speedGaugeMaxKmh(speeds.maxOrNull() ?: 0.0)
+
         /** Every tile any frame of the clip can see, in visit order. */
         fun neededTiles(frameCount: Int): Set<TileId> {
             val needed = LinkedHashSet<TileId>()
@@ -737,12 +743,7 @@ internal object TripVideoExporter {
             textPaint.typeface = regularText
             textPaint.color = 0xFFB9C6DA.toInt()
             textPaint.textSize = 22f
-            screen.drawText(
-                "$modeText  ·  ${formatSpeedKmh(speedMps)}  ·  $distanceText  ·  $durationText",
-                56f,
-                168f,
-                textPaint,
-            )
+            screen.drawText("$modeText  ·  $distanceText", 56f, 168f, textPaint)
 
             textPaint.textAlign = Paint.Align.RIGHT
             textPaint.typeface = boldText
@@ -778,11 +779,70 @@ internal object TripVideoExporter {
                 HEIGHT - 102f,
                 textPaint,
             )
+
+            drawSpeedGauge(speedMps)
+        }
+
+        /**
+         * A round speed dial above the bottom bar: the trip's smoothed speed
+         * fills a 240° arc, with the number inside. The scale comes from
+         * [gaugeMaxKmh], so it does not jump between frames.
+         */
+        private fun drawSpeedGauge(speedMps: Double) {
+            val cx = WIDTH - 120f
+            val cy = HEIGHT - 340f
+            val radius = 76f
+            val stroke = 9f
+            val oval = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
+
+            paint.style = Paint.Style.FILL
+            paint.color = 0xC70B1220.toInt()
+            screen.drawCircle(cx, cy, radius, paint)
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = stroke
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.color = 0x334D6B8A
+            screen.drawArc(oval, GAUGE_START_ANGLE, GAUGE_SWEEP_ANGLE, false, paint)
+
+            val kmh = (speedMps.coerceAtLeast(0.0) * 3.6).coerceAtMost(gaugeMaxKmh)
+            val fraction = (kmh / gaugeMaxKmh).toFloat().coerceIn(0f, 1f)
+            if (fraction > 0f) {
+                paint.color = ACCENT
+                screen.drawArc(oval, GAUGE_START_ANGLE, GAUGE_SWEEP_ANGLE * fraction, false, paint)
+            }
+
+            paint.strokeWidth = 4f
+            paint.color = 0xFF7FB6FF.toInt()
+            for (i in 0..4) {
+                val angle = Math.toRadians((GAUGE_START_ANGLE + GAUGE_SWEEP_ANGLE * i / 4f).toDouble())
+                val dx = cos(angle).toFloat()
+                val dy = sin(angle).toFloat()
+                screen.drawLine(
+                    cx + dx * (radius - stroke - 2f),
+                    cy + dy * (radius - stroke - 2f),
+                    cx + dx * (radius - stroke - 12f),
+                    cy + dy * (radius - stroke - 12f),
+                    paint,
+                )
+            }
+
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.typeface = boldText
+            textPaint.color = Color.WHITE
+            textPaint.textSize = 30f
+            screen.drawText(formatSpeedValueKmh(speedMps), cx, cy + 10f, textPaint)
+            textPaint.typeface = regularText
+            textPaint.color = 0xFFB9C6DA.toInt()
+            textPaint.textSize = 15f
+            screen.drawText("km/h", cx, cy + 32f, textPaint)
         }
 
         private companion object {
             const val BACKGROUND = 0xFF0B1220.toInt()
             const val ACCENT = 0xFFFFD166.toInt()
+            const val GAUGE_START_ANGLE = 150f
+            const val GAUGE_SWEEP_ANGLE = 240f
         }
     }
 }

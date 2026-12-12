@@ -73,6 +73,17 @@ internal fun playbackFocusWindow(at: LatLon): Bounds {
 /** Speeds the replay can run at; 1x is real time. */
 internal val PLAYBACK_SPEEDS = listOf(1f, 2f, 5f, 10f, 30f, 60f, 120f)
 
+/**
+ * A stable ceiling for a speed dial: the trip's fastest smoothed speed rounded
+ * up through familiar steps, so the needle uses most of the dial without the
+ * scale jumping from frame to frame.
+ */
+internal fun speedGaugeMaxKmh(maxMetersPerSecond: Double): Double {
+    val kmh = maxMetersPerSecond.coerceAtLeast(0.0) * 3.6
+    val steps = doubleArrayOf(10.0, 20.0, 30.0, 50.0, 80.0, 120.0, 160.0, 200.0, 300.0)
+    return steps.firstOrNull { kmh <= it } ?: (kotlin.math.ceil(kmh / 100.0) * 100.0)
+}
+
 /** Real milliseconds advanced per tick at [speed] over [tickMs] of wall time. */
 internal fun playbackAdvance(tickMs: Long, speed: Float): Long =
     (tickMs * speed).toLong().coerceAtLeast(1L)

@@ -2,6 +2,7 @@ package com.geno1024.ai.mapoftime.ui
 
 import android.content.Intent
 import android.os.SystemClock
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -49,6 +50,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -90,8 +95,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
@@ -318,6 +326,9 @@ fun TripDetailScreen(
     }
 
     val playbackSpeeds = remember(points) { tripSpeedsMps(points) }
+    val playbackGaugeMaxKmh = remember(playbackSpeeds) {
+        speedGaugeMaxKmh(playbackSpeeds.maxOrNull() ?: 0.0)
+    }
     val activePlaybackFrame = remember(playbackActive, playbackMs, points, playbackSpeeds) {
         if (!playbackActive) null else playbackFrame(points, playbackMs, playbackSpeeds)
     }
@@ -661,14 +672,24 @@ fun TripDetailScreen(
                                 playbackMs = start + value.toLong()
                             },
                         )
-                        Text(
-                            text = stringResource(
-                                R.string.trip_playback_speed,
-                                formatSpeedKmh(activePlaybackFrame?.speedMps ?: 0.0),
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            SpeedGauge(
+                                metersPerSecond = activePlaybackFrame?.speedMps ?: 0.0,
+                                maxKmh = playbackGaugeMaxKmh,
+                                modifier = Modifier.size(42.dp),
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.trip_playback_speed,
+                                    formatSpeedKmh(activePlaybackFrame?.speedMps ?: 0.0),
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1662,4 +1683,63 @@ private fun LegRow(
         }
     }
 }
+
+/**
+ * A compact speed dial for the replay card: one 240° arc whose filled part is
+ * the current speed against the trip-wide [maxKmh]. It shares the exported
+ * video's scale, so both read the same.
+ */
+@Composable
+private fun SpeedGauge(
+    metersPerSecond: Double,
+    maxKmh: Double,
+    modifier: Modifier = Modifier,
+) {
+    val trackColor = MaterialTheme.colorScheme.outlineVariant
+    val accentColor = MaterialTheme.colorScheme.primary
+    val kmh = (metersPerSecond.coerceAtLeast(0.0) * 3.6).coerceAtMost(maxKmh)
+    val fraction = if (maxKmh <= 0.0) 0f else (kmh / maxKmh).toFloat().coerceIn(0f, 1f)
+    Canvas(modifier) {
+        val stroke = 4.dp.toPx()
+        val radius = (size.minDimension - stroke) / 2f
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val topLeft = Offset(center.x - radius, center.y - radius)
+        val arcSize = Size(radius * 2f, radius * 2f)
+        drawArc(
+            color = trackColor,
+            startAngle = PLAYBACK_GAUGE_START_ANGLE,
+            sweepAngle = PLAYBACK_GAUGE_SWEEP_ANGLE,
+            useCenter = false,
+            topLeft = topLeft,
+            size = arcSize,
+            style = Stroke(width = stroke, cap = StrokeCap.Round),
+        )
+        if (fraction > 0f) {
+            drawArc(
+                color = accentColor,
+                startAngle = PLAYBACK_GAUGE_START_ANGLE,
+                sweepAngle = PLAYBACK_GAUGE_SWEEP_ANGLE * fraction,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+        }
+        for (i in 0..4) {
+            val angle = (PLAYBACK_GAUGE_START_ANGLE + PLAYBACK_GAUGE_SWEEP_ANGLE * i / 4f) * PI / 180.0
+            val dx = cos(angle).toFloat()
+            val dy = sin(angle).toFloat()
+            drawLine(
+                color = trackColor,
+                start = center + Offset(dx * (radius - stroke * 1.5f), dy * (radius - stroke * 1.5f)),
+                end = center + Offset(dx * (radius - stroke * 3f), dy * (radius - stroke * 3f)),
+                strokeWidth = stroke * 0.6f,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+private const val PLAYBACK_GAUGE_START_ANGLE = 150f
+private const val PLAYBACK_GAUGE_SWEEP_ANGLE = 240f
 

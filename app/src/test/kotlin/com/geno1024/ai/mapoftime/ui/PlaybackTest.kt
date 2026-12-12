@@ -85,6 +85,22 @@ class PlaybackTest {
         assertEquals(at.lon, window.center.lon, 1e-9)
     }
 
+    @Test
+    fun gaugeRoundsUpToTheNextFamiliarStep() {
+        // 0 m/s still gets a 10 km/h dial; 36 km/h fits the 50 step, not 30.
+        assertEquals(10.0, speedGaugeMaxKmh(0.0), 1e-9)
+        assertEquals(30.0, speedGaugeMaxKmh(29.9 / 3.6), 1e-9)
+        assertEquals(50.0, speedGaugeMaxKmh(10.0), 1e-9)
+        assertEquals(120.0, speedGaugeMaxKmh(33.0), 1e-9)
+    }
+
+    @Test
+    fun gaugeBeyondTheLastStepUsesHundreds() {
+        // 299 km/h still fits 300; anything faster rounds up by 100.
+        assertEquals(300.0, speedGaugeMaxKmh(299.0 / 3.6), 1e-9)
+        assertEquals(400.0, speedGaugeMaxKmh(301.0 / 3.6), 1e-9)
+    }
+
     private fun points(): List<TrackPoint> = listOf(
         TrackPoint(0L, LatLon(30.0, 120.0)),
         TrackPoint(1_000L, LatLon(30.001, 120.001)),
