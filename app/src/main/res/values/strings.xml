@@ -232,7 +232,7 @@
     <string name="trip_video_end_hold">End hold</string>
     <string name="trip_video_hold_seconds">%1$d s</string>
     <string name="trip_video_overview">End with route overview</string>
-    <string name="trip_video_overview_hint">Gradually zoom out at the end until the whole route is visible.</string>
+    <string name="trip_video_overview_hint">Gradually zoom out at the end until the whole route is visible, then linger on it.</string>
     <string name="trip_video_estimated">Estimated clip length: %1$s</string>
     <string name="trip_video_clamped">Held to the %1$d–%2$d s window.</string>
     <string name="trip_video_failed">Could not export the video</string>

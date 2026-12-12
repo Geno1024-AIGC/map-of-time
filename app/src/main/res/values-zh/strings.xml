@@ -232,7 +232,7 @@
     <string name="trip_video_end_hold">到达定格</string>
     <string name="trip_video_hold_seconds">%1$d 秒</string>
     <string name="trip_video_overview">结尾缩小看全程</string>
-    <string name="trip_video_overview_hint">录像末尾逐渐缩小，直到整条路线都进入画面。</string>
+    <string name="trip_video_overview_hint">录像末尾逐渐缩小，直到整条路线都进入画面，并停留片刻。</string>
     <string name="trip_video_estimated">预计片长：%1$s</string>
     <string name="trip_video_clamped">片长已限制在 %1$d–%2$d 秒内。</string>
     <string name="trip_video_failed">录像导出失败</string>

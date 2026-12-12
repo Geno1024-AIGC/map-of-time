@@ -43,6 +43,7 @@ import java.io.File
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -530,6 +531,7 @@ internal object TripVideoExporter {
             halfWidthPx = WIDTH / 2.0 - OVERVIEW_MARGIN_PX,
             halfHeightPx = MAP_CENTER_Y - OVERVIEW_TOP_CLEARANCE_PX,
         )
+        private val overviewScale = 2.0.pow(overviewZoom - z)
 
         /** Every tile any frame of the clip can see, in visit order. */
         fun neededTiles(frameCount: Int): Set<TileId> {
@@ -552,20 +554,21 @@ internal object TripVideoExporter {
 
         /**
          * The camera is pinned to the marker for the whole middle of the clip.
-         * During the closing overview it eases from the arrival to a centred,
-         * zoomed-out view of the full route.
+         * During the closing overview it blends the *world window* between the
+         * follow shot and the full-route shot, so panning and zooming share one
+         * timeline instead of panning first and zooming afterwards.
          */
         private fun cameraAt(atMs: Long, frame: Int): Camera {
             val follow = centerAt(atMs)
             val progress = plan.overviewProgress(frame)
                 ?: return Camera(follow.x, follow.y, 1.0, z.toDouble())
-            val eased = (progress * progress * (3f - 2f * progress)).toDouble()
-            val zoom = z + (overviewZoom - z) * eased
+            val eased = tripVideoOverviewEase(progress)
+            val scale = tripVideoOverviewScale(eased, overviewScale)
             return Camera(
                 x = follow.x + (overviewCenter.x - follow.x) * eased,
                 y = follow.y + (overviewCenter.y - follow.y) * eased,
-                scale = 2.0.pow(zoom - z),
-                zoom = zoom,
+                scale = scale,
+                zoom = z + log2(scale),
             )
         }
 

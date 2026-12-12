@@ -20,6 +20,9 @@ internal const val TRIP_VIDEO_MAX_HOLD_MS = 6_000L
 /** The closing zoom-out to the whole route. */
 internal const val TRIP_VIDEO_OVERVIEW_MS = 3_000L
 
+/** Rest on the full-route shot before the clip ends. */
+internal const val TRIP_VIDEO_OVERVIEW_HOLD_MS = 2_000L
+
 internal val TRIP_VIDEO_DURATION_PRESETS_MS = listOf(6_000L, 12_000L, 30_000L, 60_000L)
 
 internal val TRIP_VIDEO_SPEED_PRESETS = listOf(10, 30, 60, 120, 300)
@@ -45,8 +48,9 @@ internal data class TripVideoPlan(
     val startHoldMs: Long,
     val endHoldMs: Long,
     val overviewMs: Long,
+    val overviewHoldMs: Long,
 ) {
-    val totalMs: Long = movingMs + startHoldMs + endHoldMs + overviewMs
+    val totalMs: Long = movingMs + startHoldMs + endHoldMs + overviewMs + overviewHoldMs
     val frameCount: Int = (totalMs * TRIP_VIDEO_FPS / 1000L).toInt().coerceAtLeast(2)
     val overviewStartMs: Long = startHoldMs + movingMs + endHoldMs
 
@@ -76,7 +80,10 @@ internal data class TripVideoPlan(
         }
     }
 
-    /** 0..1 while the closing zoom-out runs, or null when it is off or later. */
+    /**
+     * 0..1 while the closing zoom-out runs, then 1 for the closing hold, or
+     * null when the overview is off or has not started.
+     */
     fun overviewProgress(frame: Int): Float? {
         if (overviewMs <= 0L) return null
         val elapsed = elapsedMs(frame)
@@ -97,6 +104,7 @@ internal data class TripVideoPlan(
             startHoldMs = clampTripVideoHold(startHoldMs),
             endHoldMs = clampTripVideoHold(endHoldMs),
             overviewMs = if (overview) TRIP_VIDEO_OVERVIEW_MS else 0L,
+            overviewHoldMs = if (overview) TRIP_VIDEO_OVERVIEW_HOLD_MS else 0L,
         )
     }
 }
@@ -134,6 +142,26 @@ internal fun clampTripVideoHold(holdMs: Long): Long =
 /** A trip of [tripMs] played at [speed]x. */
 internal fun tripVideoDurationForSpeed(tripMs: Long, speed: Int, limited: Boolean): Long =
     clampTripVideoDuration(tripMs.coerceAtLeast(0L) / speed.coerceAtLeast(1), limited)
+
+/**
+ * Smoothstep shared by the pan and the zoom of the closing shot, so the two
+ * stay on the same timeline. [progress] is clamped to 0..1.
+ */
+internal fun tripVideoOverviewEase(progress: Float): Double {
+    val clamped = progress.coerceIn(0f, 1f).toDouble()
+    return clamped * clamped * (3.0 - 2.0 * clamped)
+}
+
+/**
+ * Blends the world window rather than the zoom level: the viewport's bounds
+ * move linearly from the follow shot to the full-route shot. A point that is
+ * visible before and after the move therefore stays visible throughout, which
+ * keeps the arrival segment on screen while the camera pulls back.
+ */
+internal fun tripVideoOverviewScale(eased: Double, finalScale: Double): Double {
+    val progress = eased.coerceIn(0.0, 1.0)
+    return 1.0 / (1.0 + progress * (1.0 / finalScale - 1.0))
+}
 
 /**
  * The integer tile zoom whose viewport can fit a route [spanXPx] by [spanYPx]

@@ -117,13 +117,60 @@ class TripVideoTimelineTest {
     @Test
     fun overviewAddsFramesAndKeepsTimeAtTheEnd() {
         val plan = TripVideoPlan.of(12_000L, 2_000L, 2_000L, overview = true, limitDuration = true)
-        assertEquals(19_000L, plan.totalMs)
+        assertEquals(21_000L, plan.totalMs)
         assertNull(plan.overviewProgress(0))
-        assertEquals(1f, plan.overviewProgress(plan.frameCount - 1) ?: -1f, 0.001f)
         // The overview is a camera move, not a time move.
         val overviewStartFrame = ((2_000L + 12_000L + 2_000L) * TRIP_VIDEO_FPS / 1000L).toInt()
         assertEquals(9_000L, plan.atMs(1_000L, 9_000L, overviewStartFrame))
         assertEquals(9_000L, plan.atMs(1_000L, 9_000L, plan.frameCount - 1))
+    }
+
+    @Test
+    fun overviewHoldsOnTheFullRouteBeforeEnding() {
+        val plan = TripVideoPlan.of(12_000L, 2_000L, 2_000L, overview = true, limitDuration = true)
+        val zoomDoneMs = 2_000L + 12_000L + 2_000L + TRIP_VIDEO_OVERVIEW_MS
+        val zoomDoneFrame = (zoomDoneMs * TRIP_VIDEO_FPS / 1000L).toInt()
+        // The zoom is complete at the start of the hold and stays there.
+        assertEquals(1f, plan.overviewProgress(zoomDoneFrame) ?: -1f, 0.001f)
+        assertEquals(1f, plan.overviewProgress(plan.frameCount - 1) ?: -1f, 0.001f)
+        assertTrue(zoomDoneMs < plan.totalMs)
+    }
+
+    @Test
+    fun overviewEaseRunsFromZeroToOne() {
+        assertEquals(0.0, tripVideoOverviewEase(0f), 1e-9)
+        assertEquals(0.5, tripVideoOverviewEase(0.5f), 1e-9)
+        assertEquals(1.0, tripVideoOverviewEase(1f), 1e-9)
+    }
+
+    @Test
+    fun overviewScaleBlendsTheWorldWindow() {
+        val finalScale = 1.0 / 16.0
+        assertEquals(1.0, tripVideoOverviewScale(0.0, finalScale), 1e-9)
+        assertEquals(finalScale, tripVideoOverviewScale(1.0, finalScale), 1e-9)
+        val mid = tripVideoOverviewScale(0.5, finalScale)
+        assertTrue(mid > finalScale && mid < 1.0)
+    }
+
+    @Test
+    fun overviewKeepsTheArrivalInsideEveryIntermediateFrame() {
+        // Start viewport: half-width 200 around the arrival. Final viewport:
+        // half-width 6400 around a point 3000 away. The arrival is in both.
+        val startHalf = 200.0
+        val finalHalf = 6_400.0
+        val startCenter = 0.0
+        val finalCenter = 3_000.0
+        val finalScale = startHalf / finalHalf
+        for (step in 0..100) {
+            val eased = tripVideoOverviewEase(step / 100f)
+            val scale = tripVideoOverviewScale(eased, finalScale)
+            val center = startCenter + (finalCenter - startCenter) * eased
+            val half = startHalf / scale
+            assertTrue(
+                "arrival left the frame at $step%",
+                kotlin.math.abs(startCenter - center) <= half,
+            )
+        }
     }
 
     @Test
