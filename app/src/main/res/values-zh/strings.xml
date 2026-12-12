@@ -210,7 +210,7 @@
     <string name="trip_playback_pause">暂停</string>
     <string name="trip_playback_speed">时速 %1$s</string>
     <string name="trip_video">行程录像</string>
-    <string name="trip_video_hint">镜头跟随定位点、固定最大缩放，导出前先补齐瓦片；可选片长或倍速。</string>
+    <string name="trip_video_hint">镜头跟随定位点、固定最大缩放，导出前先补齐瓦片；起点与到达各定格 2 秒，可选片长或倍速。</string>
     <string name="trip_video_export">导出录像</string>
     <string name="trip_video_exporting">生成中 %1$d%%</string>
     <string name="trip_video_phase_tiles">下载地图瓦片 %1$d%%</string>

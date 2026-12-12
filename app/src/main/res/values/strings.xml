@@ -210,7 +210,7 @@
     <string name="trip_playback_pause">Pause</string>
     <string name="trip_playback_speed">Speed %1$s</string>
     <string name="trip_video">Trip video</string>
-    <string name="trip_video_hint">Follows the marker at the deepest zoom and downloads the needed tiles first. Pick a length or a speed.</string>
+    <string name="trip_video_hint">Follows the marker at the deepest zoom and downloads the needed tiles first. The first fix and the arrival are held for 2 s each. Pick a length or a speed.</string>
     <string name="trip_video_export">Export video</string>
     <string name="trip_video_exporting">Rendering %1$d%%</string>
     <string name="trip_video_phase_tiles">Downloading map tiles %1$d%%</string>

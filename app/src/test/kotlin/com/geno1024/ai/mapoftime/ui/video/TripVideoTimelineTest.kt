@@ -43,9 +43,35 @@ class TripVideoTimelineTest {
 
     @Test
     fun frameCountFollowsTheChosenLength() {
-        assertEquals(180, tripVideoFrameCount(6_000L))
-        assertEquals(360, tripVideoFrameCount(12_000L))
-        assertEquals(3_600, tripVideoFrameCount(120_000L))
+        // The chosen length is the moving part; each end adds a held 2 s.
+        assertEquals(300, tripVideoFrameCount(6_000L))
+        assertEquals(480, tripVideoFrameCount(12_000L))
+        assertEquals(3_720, tripVideoFrameCount(120_000L))
+    }
+
+    @Test
+    fun totalDurationIncludesBothHolds() {
+        assertEquals(10_000L, tripVideoTotalDurationMs(6_000L))
+        assertEquals(16_000L, tripVideoTotalDurationMs(12_000L))
+        assertEquals(124_000L, tripVideoTotalDurationMs(120_000L))
+        // Even the shortest clip keeps room for the holds.
+        assertEquals(7_000L, tripVideoTotalDurationMs(500L))
+    }
+
+    @Test
+    fun clipHoldsTheStartAndTheArrival() {
+        val frames = tripVideoFrameCount(12_000L)
+        val hold = (TRIP_VIDEO_HOLD_MS * TRIP_VIDEO_FPS / 1000L).toInt()
+
+        // The first and last frames are motionless runs, not single stills.
+        assertEquals(1_000L, tripVideoAtMs(1_000L, 9_000L, frame = 0, frameCount = frames))
+        assertEquals(1_000L, tripVideoAtMs(1_000L, 9_000L, frame = hold - 1, frameCount = frames))
+        assertEquals(9_000L, tripVideoAtMs(1_000L, 9_000L, frame = frames - hold, frameCount = frames))
+        assertEquals(9_000L, tripVideoAtMs(1_000L, 9_000L, frame = frames - 1, frameCount = frames))
+
+        // Between the holds the clock still advances.
+        val middle = tripVideoAtMs(1_000L, 9_000L, frame = frames / 2, frameCount = frames)
+        assertTrue(middle > 1_000L && middle < 9_000L)
     }
 
     @Test

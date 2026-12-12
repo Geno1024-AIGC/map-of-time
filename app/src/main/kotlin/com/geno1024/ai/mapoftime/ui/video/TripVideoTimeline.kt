@@ -8,6 +8,9 @@ internal const val TRIP_VIDEO_MAX_DURATION_MS = 120_000L
 
 internal const val TRIP_VIDEO_DEFAULT_DURATION_MS = 12_000L
 
+/** Each end of the clip is held still so the start and the arrival can be read. */
+internal const val TRIP_VIDEO_HOLD_MS = 2_000L
+
 internal val TRIP_VIDEO_DURATION_PRESETS_MS = listOf(6_000L, 12_000L, 30_000L, 60_000L)
 
 internal val TRIP_VIDEO_SPEED_PRESETS = listOf(10, 30, 60, 120, 300)
@@ -48,16 +51,30 @@ internal fun tripVideoDurationForSpeed(tripMs: Long, speed: Int): Long =
     clampTripVideoDuration(tripMs.coerceAtLeast(0L) / speed.coerceAtLeast(1))
 
 internal fun tripVideoFrameCount(durationMs: Long): Int =
-    (clampTripVideoDuration(durationMs) * TRIP_VIDEO_FPS / 1000L).toInt().coerceAtLeast(2)
+    ((clampTripVideoDuration(durationMs) + 2 * TRIP_VIDEO_HOLD_MS) * TRIP_VIDEO_FPS / 1000L)
+        .toInt()
+        .coerceAtLeast(2)
+
+/** Full length of the exported clip, including the two held ends. */
+internal fun tripVideoTotalDurationMs(durationMs: Long): Long =
+    clampTripVideoDuration(durationMs) + 2 * TRIP_VIDEO_HOLD_MS
 
 /**
- * Maps a video frame back to the moment on the trip. The first frame is the
- * first fix and the last frame is the last fix, so the clip never cuts off
- * either end of the recording.
+ * Maps a video frame back to the moment on the trip. The clip opens on the
+ * first fix and holds it, then follows the recording, then holds the last fix
+ * before the file ends, so neither end flashes past.
  */
 internal fun tripVideoAtMs(startMs: Long, endMs: Long, frame: Int, frameCount: Int): Long {
     if (frameCount <= 1) return endMs
-    val span = (endMs - startMs).coerceAtLeast(0L)
+    val hold = minOf(
+        (TRIP_VIDEO_HOLD_MS * TRIP_VIDEO_FPS / 1000L).toInt(),
+        (frameCount - 1) / 2,
+    )
     val index = frame.coerceIn(0, frameCount - 1)
-    return startMs + span * index / (frameCount - 1)
+    if (index < hold) return startMs
+    if (index >= frameCount - hold) return endMs
+    val movingFrames = frameCount - 2 * hold
+    val movingIndex = index - hold
+    val span = (endMs - startMs).coerceAtLeast(0L)
+    return startMs + span * movingIndex / (movingFrames - 1).coerceAtLeast(1)
 }

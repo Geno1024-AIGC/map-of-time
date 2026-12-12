@@ -89,6 +89,7 @@ import com.geno1024.ai.mapoftime.ui.video.TripVideoPhase
 import com.geno1024.ai.mapoftime.ui.video.TripVideoProgress
 import com.geno1024.ai.mapoftime.ui.video.clampTripVideoDuration
 import com.geno1024.ai.mapoftime.ui.video.tripVideoDurationForSpeed
+import com.geno1024.ai.mapoftime.ui.video.tripVideoTotalDurationMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -782,7 +783,7 @@ fun TripDetailScreen(
                         Text(
                             text = stringResource(
                                 R.string.trip_video_estimated,
-                                formatSeconds(videoDuration),
+                                formatSeconds(tripVideoTotalDurationMs(videoDuration)),
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

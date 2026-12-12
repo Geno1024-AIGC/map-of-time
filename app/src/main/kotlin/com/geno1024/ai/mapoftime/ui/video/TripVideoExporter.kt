@@ -144,7 +144,12 @@ internal object TripVideoExporter {
             encode(output, frames) { frame ->
                 currentCoroutineContext().ensureActive()
                 val atMs = tripVideoAtMs(renderer.start, renderer.end, frame, frames)
-                val progress = if (frames <= 1) 1f else frame.toFloat() / (frames - 1)
+                val progress = if (renderer.end <= renderer.start) {
+                    1f
+                } else {
+                    ((atMs - renderer.start).toFloat() / (renderer.end - renderer.start))
+                        .coerceIn(0f, 1f)
+                }
                 renderer.draw(atMs, progress, store)
                 onProgress(
                     TripVideoProgress(TripVideoPhase.FRAMES, (frame + 1).toFloat() / frames),
