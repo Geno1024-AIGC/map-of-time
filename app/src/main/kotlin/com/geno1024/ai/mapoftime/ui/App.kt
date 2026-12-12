@@ -141,6 +141,7 @@ fun App(viewModel: AppViewModel, appMode: AppMode = AppMode.CLASSIC) {
                         tripId = tripId,
                         onBack = closeDetail,
                         onEditLeg = { tId, lId -> pushDetail("tripLeg:$tId:$lId") },
+                        onExportVideo = { id -> pushDetail("tripVideo:$id") },
                         modifier = Modifier.padding(padding),
                     )
 
@@ -149,6 +150,7 @@ fun App(viewModel: AppViewModel, appMode: AppMode = AppMode.CLASSIC) {
                         tripId = splitTripId,
                         onBack = closeDetail,
                         onEditLeg = { tId, lId -> pushDetail("tripLeg:$tId:$lId") },
+                        onExportVideo = { id -> pushDetail("tripVideo:$id") },
                         startSplitInto = true,
                         modifier = Modifier.padding(padding),
                     )
@@ -169,6 +171,18 @@ fun App(viewModel: AppViewModel, appMode: AppMode = AppMode.CLASSIC) {
                         onOpenNode = openNode,
                         modifier = Modifier.padding(padding),
                     )
+
+                    route?.startsWith("tripVideo:") == true -> {
+                        val videoTripId = route.removePrefix("tripVideo:").toLongOrNull()
+                        if (videoTripId != null) {
+                            TripVideoScreen(
+                                viewModel = viewModel,
+                                tripId = videoTripId,
+                                onBack = closeDetail,
+                                modifier = Modifier.padding(padding),
+                            )
+                        }
+                    }
 
                     else -> when (Tab.entries.firstOrNull { it.name == tab } ?: Tab.RECORD) {
                         Tab.RECORD -> RecordScreen(

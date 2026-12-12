@@ -8,6 +8,7 @@ import com.geno1024.ai.mapoftime.data.MapDb
 import com.geno1024.ai.mapoftime.data.MapRepository
 import com.geno1024.ai.mapoftime.data.OsmRepository
 import com.geno1024.ai.mapoftime.osm.OverpassClient
+import com.geno1024.ai.mapoftime.ui.video.TripVideoSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,6 +22,7 @@ class AppContainer(application: Application) {
     /** Long-lived context for the few platform services the view model needs. */
     val appContext: Context = application
     val settings = AppSettings(application)
+    internal val videoSettings = TripVideoSettings(application)
     val db = MapDb(application)
     val repository = MapRepository(db)
     val osm = OsmRepository(db, clientProvider = { OverpassClient(settings.state.value.overpassEndpoint) })

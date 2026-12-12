@@ -75,6 +75,7 @@ class AppViewModel(private val container: AppContainer) : ViewModel() {
     val repository get() = container.repository
     val dbDispatcher get() = container.dbDispatcher
     val settings = container.settings
+    internal val videoSettings = container.videoSettings
 
     val recording: StateFlow<com.geno1024.ai.mapoftime.track.RecordingState> = Recorder.state
 

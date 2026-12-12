@@ -1,6 +1,5 @@
 package com.geno1024.ai.mapoftime.ui
 
-import android.content.Intent
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
@@ -30,7 +29,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -41,8 +39,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,7 +50,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -62,7 +57,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.geno1024.ai.mapoftime.R
 import com.geno1024.ai.mapoftime.analysis.OsmOutcome
@@ -77,25 +71,8 @@ import com.geno1024.ai.mapoftime.data.Trip
 import com.geno1024.ai.mapoftime.data.traversalEndNames
 import com.geno1024.ai.mapoftime.ui.map.MapMarker
 import com.geno1024.ai.mapoftime.ui.map.TrackMap
-import com.geno1024.ai.mapoftime.ui.video.TRIP_VIDEO_DEFAULT_DURATION_MS
-import com.geno1024.ai.mapoftime.ui.video.TRIP_VIDEO_DEFAULT_SPEED
-import com.geno1024.ai.mapoftime.ui.video.TRIP_VIDEO_DURATION_PRESETS_MS
-import com.geno1024.ai.mapoftime.ui.video.TRIP_VIDEO_MAX_DURATION_MS
-import com.geno1024.ai.mapoftime.ui.video.TRIP_VIDEO_MIN_DURATION_MS
-import com.geno1024.ai.mapoftime.ui.video.TRIP_VIDEO_SPEED_PRESETS
-import com.geno1024.ai.mapoftime.ui.video.TripVideoExporter
-import com.geno1024.ai.mapoftime.ui.video.TripVideoLengthMode
-import com.geno1024.ai.mapoftime.ui.video.TripVideoPhase
-import com.geno1024.ai.mapoftime.ui.video.TripVideoProgress
-import com.geno1024.ai.mapoftime.ui.video.clampTripVideoDuration
-import com.geno1024.ai.mapoftime.ui.video.tripVideoDurationForSpeed
-import com.geno1024.ai.mapoftime.ui.video.tripVideoTotalDurationMs
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -110,6 +87,7 @@ fun TripDetailScreen(
     tripId: Long,
     onBack: () -> Unit,
     onEditLeg: (Long, Long) -> Unit = { _, _ -> },
+    onExportVideo: (Long) -> Unit = {},
     /** Opened from the hidden split tool: start with the cut picker showing. */
     startSplitInto: Boolean = false,
     modifier: Modifier = Modifier,
@@ -159,34 +137,6 @@ fun TripDetailScreen(
     var playbackRunning by remember(tripId) { mutableStateOf(false) }
     var playbackMs by remember(tripId) { mutableStateOf(0L) }
     var playbackSpeed by remember(tripId) { mutableStateOf(1f) }
-    var videoExporting by remember { mutableStateOf(false) }
-    var videoLengthMode by remember { mutableStateOf(TripVideoLengthMode.DURATION) }
-    var videoDurationMs by remember { mutableLongStateOf(TRIP_VIDEO_DEFAULT_DURATION_MS) }
-    var videoSpeed by remember { mutableIntStateOf(TRIP_VIDEO_DEFAULT_SPEED) }
-    var videoProgress by remember {
-        mutableStateOf(TripVideoProgress(TripVideoPhase.TILES, 0f))
-    }
-    var videoJob by remember { mutableStateOf<Job?>(null) }
-    var videoFailure by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val context = LocalContext.current
-    val videoShareTitle = stringResource(R.string.trip_video_share)
-    val videoFailedText = stringResource(R.string.trip_video_failed)
-    val videoNoShareText = stringResource(R.string.trip_video_no_share)
-    val videoModeLabel = trip?.let { modeLabel(it.mode) } ?: ""
-    val videoTripMs = if (points.size >= 2) {
-        (points.last().t - points.first().t).coerceAtLeast(0L)
-    } else {
-        0L
-    }
-    val videoDuration = when (videoLengthMode) {
-        TripVideoLengthMode.DURATION -> clampTripVideoDuration(videoDurationMs)
-        TripVideoLengthMode.SPEED -> tripVideoDurationForSpeed(videoTripMs, videoSpeed)
-    }
-    // Say so when the speed preset was held back by the allowed window,
-    // instead of silently rendering a clip that is not the requested speed.
-    val videoDurationClamped = videoLengthMode == TripVideoLengthMode.SPEED &&
-        videoTripMs / videoSpeed.coerceAtLeast(1) !in
-        TRIP_VIDEO_MIN_DURATION_MS..TRIP_VIDEO_MAX_DURATION_MS
 
     LaunchedEffect(tripId, reload) {
         val tripValue = viewModel.trip(tripId)
@@ -396,20 +346,6 @@ fun TripDetailScreen(
             dismissButton = {
                 TextButton(onClick = { editingNote = false }) {
                     Text(stringResource(R.string.action_cancel))
-                }
-            },
-        )
-    }
-
-
-    videoFailure?.let { (title, text) ->
-        AlertDialog(
-            onDismissRequest = { videoFailure = null },
-            title = { Text(title) },
-            text = { Text(text) },
-            confirmButton = {
-                TextButton(onClick = { videoFailure = null }) {
-                    Text(stringResource(R.string.action_ok))
                 }
             },
         )
@@ -721,174 +657,18 @@ fun TripDetailScreen(
                 }
             }
 
-            // A one-tap export: the clip is rendered offline, so it looks the
-            // same on every device and needs no screen-recording permission.
-            // The camera follows the marker at the deepest zoom, so the whole
-            // tile corridor is downloaded before the first frame is drawn.
+            // Export lives on its own page so the settings have room.
             if (points.size >= 2 && !playbackActive && !trimming && !splitting && adjustingMark == null) {
                 item {
                     SectionCard(
                         title = stringResource(R.string.trip_video),
                         subtitle = stringResource(R.string.trip_video_hint),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = videoLengthMode == TripVideoLengthMode.DURATION,
-                                onClick = { videoLengthMode = TripVideoLengthMode.DURATION },
-                                enabled = !videoExporting,
-                                label = { Text(stringResource(R.string.trip_video_mode_duration)) },
-                            )
-                            FilterChip(
-                                selected = videoLengthMode == TripVideoLengthMode.SPEED,
-                                onClick = { videoLengthMode = TripVideoLengthMode.SPEED },
-                                enabled = !videoExporting,
-                                label = { Text(stringResource(R.string.trip_video_mode_speed)) },
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (videoLengthMode == TripVideoLengthMode.DURATION) {
-                                TRIP_VIDEO_DURATION_PRESETS_MS.forEach { preset ->
-                                    FilterChip(
-                                        selected = videoDurationMs == preset,
-                                        onClick = { videoDurationMs = preset },
-                                        enabled = !videoExporting,
-                                        label = {
-                                            Text(
-                                                stringResource(
-                                                    R.string.trip_video_duration_seconds,
-                                                    (preset / 1000L).toInt(),
-                                                ),
-                                            )
-                                        },
-                                    )
-                                }
-                            } else {
-                                TRIP_VIDEO_SPEED_PRESETS.forEach { speed ->
-                                    FilterChip(
-                                        selected = videoSpeed == speed,
-                                        onClick = { videoSpeed = speed },
-                                        enabled = !videoExporting,
-                                        label = {
-                                            Text(stringResource(R.string.trip_video_speed_x, speed))
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(
-                                R.string.trip_video_estimated,
-                                formatSeconds(tripVideoTotalDurationMs(videoDuration)),
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (videoDurationClamped) {
-                            Text(
-                                text = stringResource(
-                                    R.string.trip_video_clamped,
-                                    (TRIP_VIDEO_MIN_DURATION_MS / 1000L).toInt(),
-                                    (TRIP_VIDEO_MAX_DURATION_MS / 1000L).toInt(),
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
                         Button(
-                            onClick = {
-                                trip?.let { currentTrip ->
-                                    videoExporting = true
-                                    videoProgress = TripVideoProgress(TripVideoPhase.TILES, 0f)
-                                    val shareTitle = videoShareTitle
-                                    videoJob = scope.launch {
-                                        try {
-                                            val file = TripVideoExporter.export(
-                                                context = context,
-                                                trip = currentTrip,
-                                                points = points,
-                                                settings = settings,
-                                                modeLabel = videoModeLabel,
-                                                durationMs = videoDuration,
-                                                onProgress = { value ->
-                                                    withContext(Dispatchers.Main) {
-                                                        videoProgress = value
-                                                    }
-                                                },
-                                            )
-                                            runCatching {
-                                                val uri = FileProvider.getUriForFile(
-                                                    context,
-                                                    "${context.packageName}.files",
-                                                    file,
-                                                )
-                                                val send = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "video/mp4"
-                                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(
-                                                    Intent.createChooser(send, shareTitle),
-                                                )
-                                            }.onFailure {
-                                                videoFailure = shareTitle to videoNoShareText
-                                            }
-                                        } catch (cancel: CancellationException) {
-                                            throw cancel
-                                        } catch (error: Throwable) {
-                                            videoFailure = videoFailedText to
-                                                (error.message ?: videoFailedText)
-                                        } finally {
-                                            videoExporting = false
-                                            videoJob = null
-                                        }
-                                    }
-                                }
-                            },
-                            enabled = !videoExporting && trip != null,
+                            onClick = { onExportVideo(tripId) },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                if (videoExporting) {
-                                    stringResource(
-                                        R.string.trip_video_exporting,
-                                        (videoProgress.overall * 100).roundToInt(),
-                                    )
-                                } else {
-                                    stringResource(R.string.trip_video_export)
-                                },
-                            )
-                        }
-                        if (videoExporting) {
-                            Spacer(Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { videoProgress.overall },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = stringResource(
-                                    when (videoProgress.phase) {
-                                        TripVideoPhase.TILES -> R.string.trip_video_phase_tiles
-                                        TripVideoPhase.FRAMES -> R.string.trip_video_phase_frames
-                                    },
-                                    (videoProgress.fraction.coerceIn(0f, 1f) * 100).roundToInt(),
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedButton(
-                                onClick = { videoJob?.cancel() },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(stringResource(R.string.trip_video_cancel))
-                            }
+                            Text(stringResource(R.string.trip_video_configure))
                         }
                     }
                 }
