@@ -724,12 +724,14 @@ internal object TripVideoExporter {
             paint.strokeCap = Paint.Cap.ROUND
             paint.strokeJoin = Paint.Join.ROUND
 
+            // The route keeps its on-screen width while the closing overview
+            // zooms out; scaling it down too would make it invisible.
             buildVisiblePath(fullPath, camera, 0, worldXs.lastIndex)
             paint.color = 0x66000000
-            paint.strokeWidth = (13.0 * camera.scale).toFloat().coerceAtLeast(2.5f)
+            paint.strokeWidth = 13f
             screen.drawPath(fullPath, paint)
             paint.color = 0x664C8DFF
-            paint.strokeWidth = (5.0 * camera.scale).toFloat().coerceAtLeast(2f)
+            paint.strokeWidth = 5f
             screen.drawPath(fullPath, paint)
 
             val index = segmentIndex(atMs)
@@ -742,10 +744,10 @@ internal object TripVideoExporter {
             }
 
             paint.color = 0x77000000
-            paint.strokeWidth = (15.0 * camera.scale).toFloat().coerceAtLeast(3f)
+            paint.strokeWidth = 15f
             screen.drawPath(traveledPath, paint)
             paint.color = ACCENT
-            paint.strokeWidth = (7.0 * camera.scale).toFloat().coerceAtLeast(2.5f)
+            paint.strokeWidth = 7f
             screen.drawPath(traveledPath, paint)
 
             // The follow camera pins the marker to the screen centre; during
