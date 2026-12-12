@@ -60,8 +60,17 @@ class PlaybackTest {
     }
 
     @Test
-    fun advanceScalesWithSpeedButNeverStalls() {
-        assertEquals(1000L, playbackAdvance(1000L, 1f))
+    fun frameCarriesTheInterpolatedSpeed() {
+        val points = points()
+        val speeds = doubleArrayOf(10.0, 10.0, 20.0, 30.0)
+
+        assertEquals(15.0, playbackFrame(points, atMs = 1_500L, speeds = speeds)!!.speedMps, 1e-9)
+        assertEquals(10.0, playbackFrame(points, atMs = -1L, speeds = speeds)!!.speedMps, 1e-9)
+        assertEquals(30.0, playbackFrame(points, atMs = 9_999L, speeds = speeds)!!.speedMps, 1e-9)
+    }
+
+    @Test
+    fun advanceScalesWithSpeedButNeverStalls() {        assertEquals(1000L, playbackAdvance(1000L, 1f))
         assertEquals(5000L, playbackAdvance(1000L, 5f))
         assertTrue(playbackAdvance(0L, 1f) >= 1L)
     }

@@ -2,6 +2,7 @@ package com.geno1024.ai.mapoftime.ui
 
 import com.geno1024.ai.mapoftime.core.Bounds
 import com.geno1024.ai.mapoftime.core.LatLon
+import com.geno1024.ai.mapoftime.core.Segmenter
 import com.geno1024.ai.mapoftime.core.TrackPoint
 
 /** One frame of the trip replay: where the traveller is, and the trail so far. */
@@ -10,22 +11,40 @@ internal data class PlaybackFrame(
     val t: Long,
     /** The recorded track up to the current position, ready for the map highlight. */
     val path: List<LatLon>,
+    /** Smoothed speed at the marker, in metres per second. */
+    val speedMps: Double,
 )
 
 /**
- * Where the recording was at [atMs]. Times between fixes are interpolated
- * linearly so the marker moves continuously instead of hopping from dot to dot.
- * Before the first fix it sits at the start; after the last it sits at the end.
+ * Speed at each fix, in metres per second. Reuses the segmenter's median
+ * smoothing so the replay and the exported video show the same number the trip
+ * analysis was based on, and so one noisy fix cannot spike the readout.
  */
-internal fun playbackFrame(points: List<TrackPoint>, atMs: Long): PlaybackFrame? {
+internal fun tripSpeedsMps(points: List<TrackPoint>): DoubleArray = Segmenter.speedsOf(points)
+
+/**
+ * Where the recording was at [atMs], with the speed there. Times between fixes
+ * are interpolated linearly so the marker moves continuously instead of hopping
+ * from dot to dot. Before the first fix it sits at the start; after the last it
+ * sits at the end.
+ *
+ * [speeds] can be passed in when the caller already computed [tripSpeedsMps];
+ * recomputing it per replay tick would walk the whole trip every frame.
+ */
+internal fun playbackFrame(
+    points: List<TrackPoint>,
+    atMs: Long,
+    speeds: DoubleArray = tripSpeedsMps(points),
+): PlaybackFrame? {
     if (points.isEmpty()) return null
+    fun speedAt(index: Int): Double = speeds.getOrElse(index) { 0.0 }
     if (points.size == 1 || atMs <= points.first().t) {
         val first = points.first()
-        return PlaybackFrame(first.at, first.t, listOf(first.at))
+        return PlaybackFrame(first.at, first.t, listOf(first.at), speedAt(0))
     }
     if (atMs >= points.last().t) {
         val last = points.last()
-        return PlaybackFrame(last.at, last.t, points.map { it.at })
+        return PlaybackFrame(last.at, last.t, points.map { it.at }, speedAt(points.lastIndex))
     }
     // points are in time order; walk forward to the segment that contains atMs.
     var i = 0
@@ -41,7 +60,8 @@ internal fun playbackFrame(points: List<TrackPoint>, atMs: Long): PlaybackFrame?
     val path = ArrayList<LatLon>(i + 2)
     for (k in 0..i) path.add(points[k].at)
     path.add(at)
-    return PlaybackFrame(at = at, t = atMs, path = path)
+    val speed = speedAt(i) + (speedAt(i + 1) - speedAt(i)) * f
+    return PlaybackFrame(at = at, t = atMs, path = path, speedMps = speed)
 }
 
 /** A tight window around the playback marker, same size as the trim focus. */

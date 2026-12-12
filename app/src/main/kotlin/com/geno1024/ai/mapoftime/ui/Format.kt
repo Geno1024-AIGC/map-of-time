@@ -44,6 +44,12 @@ fun formatDistance(meters: Double): String = when {
 fun formatDistanceShort(meters: Double): String =
     if (meters < 1000) "${meters.roundToInt()} m" else "%.1f km".format(meters / 1000)
 
+/** `4.8 km/h` below 10, `23 km/h` above — a trip's pace, not a physics value. */
+fun formatSpeedKmh(metersPerSecond: Double): String {
+    val kmh = metersPerSecond.coerceAtLeast(0.0) * 3.6
+    return if (kmh < 10.0) "%.1f km/h".format(kmh) else "%.0f km/h".format(kmh)
+}
+
 fun formatPace(secondsPerKm: Double): String {
     if (secondsPerKm <= 0) return "—"
     val total = secondsPerKm.roundToInt()

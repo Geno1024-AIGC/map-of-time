@@ -208,6 +208,7 @@
     <string name="trip_playback_stop">Stop replay</string>
     <string name="trip_playback_play">Play</string>
     <string name="trip_playback_pause">Pause</string>
+    <string name="trip_playback_speed">Speed %1$s</string>
     <string name="trip_video">Trip video</string>
     <string name="trip_video_hint">Follows the marker at the deepest zoom and downloads the needed tiles first. Pick a length or a speed.</string>
     <string name="trip_video_export">Export video</string>

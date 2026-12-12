@@ -317,8 +317,9 @@ fun TripDetailScreen(
         if (!trimming) null else trimFocusWindow(points, cutIndex, trimSide)
     }
 
-    val activePlaybackFrame = remember(playbackActive, playbackMs, points) {
-        if (!playbackActive) null else playbackFrame(points, playbackMs)
+    val playbackSpeeds = remember(points) { tripSpeedsMps(points) }
+    val activePlaybackFrame = remember(playbackActive, playbackMs, points, playbackSpeeds) {
+        if (!playbackActive) null else playbackFrame(points, playbackMs, playbackSpeeds)
     }
     val playbackFocusBounds = remember(activePlaybackFrame) {
         activePlaybackFrame?.let { playbackFocusWindow(it.at) }
@@ -659,6 +660,14 @@ fun TripDetailScreen(
                                 playbackRunning = false
                                 playbackMs = start + value.toLong()
                             },
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.trip_playback_speed,
+                                formatSpeedKmh(activePlaybackFrame?.speedMps ?: 0.0),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

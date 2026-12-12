@@ -208,6 +208,7 @@
     <string name="trip_playback_stop">停止回放</string>
     <string name="trip_playback_play">播放</string>
     <string name="trip_playback_pause">暂停</string>
+    <string name="trip_playback_speed">时速 %1$s</string>
     <string name="trip_video">行程录像</string>
     <string name="trip_video_hint">镜头跟随定位点、固定最大缩放，导出前先补齐瓦片；可选片长或倍速。</string>
     <string name="trip_video_export">导出录像</string>

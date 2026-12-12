@@ -27,8 +27,10 @@ import com.geno1024.ai.mapoftime.data.Trip
 import com.geno1024.ai.mapoftime.ui.formatDateTimeSeconds
 import com.geno1024.ai.mapoftime.ui.formatDistanceShort
 import com.geno1024.ai.mapoftime.ui.formatDuration
+import com.geno1024.ai.mapoftime.ui.formatSpeedKmh
 import com.geno1024.ai.mapoftime.ui.map.TileStore
 import com.geno1024.ai.mapoftime.ui.map.tileFolderName
+import com.geno1024.ai.mapoftime.ui.tripSpeedsMps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -128,6 +130,7 @@ internal object TripVideoExporter {
             val renderer = FrameRenderer(
                 trip = trip,
                 points = displayPoints,
+                speeds = tripSpeedsMps(points),
                 modeLabel = modeLabel,
                 z = settings.basemap.maxZoom,
                 bitmap = bitmap,
@@ -462,6 +465,7 @@ internal object TripVideoExporter {
     private class FrameRenderer(
         private val trip: Trip,
         points: List<TrackPoint>,
+        private val speeds: DoubleArray,
         modeLabel: String,
         private val z: Int,
         private val bitmap: Bitmap,
@@ -506,7 +510,7 @@ internal object TripVideoExporter {
             if (store != null) drawTiles(center, store) else drawGrid()
             drawShade()
             drawRoutes(center, atMs)
-            drawOverlay(atMs, progress)
+            drawOverlay(atMs, progress, speedAt(atMs))
         }
 
         private fun centerAt(atMs: Long): Center {
@@ -521,6 +525,19 @@ internal object TripVideoExporter {
                 worldXs[index] + (worldXs[index + 1] - worldXs[index]) * fraction,
                 worldYs[index] + (worldYs[index + 1] - worldYs[index]) * fraction,
             )
+        }
+
+        private fun speedAt(atMs: Long): Double {
+            if (atMs <= times.first()) return speeds.getOrElse(0) { 0.0 }
+            val index = segmentIndex(atMs)
+            if (atMs >= times.last() || index >= times.lastIndex) {
+                return speeds.getOrElse(times.lastIndex) { 0.0 }
+            }
+            val span = (times[index + 1] - times[index]).coerceAtLeast(1L)
+            val fraction = ((atMs - times[index]).toDouble() / span).coerceIn(0.0, 1.0)
+            val from = speeds.getOrElse(index) { 0.0 }
+            val to = speeds.getOrElse(index + 1) { 0.0 }
+            return from + (to - from) * fraction
         }
 
         private fun tilesAround(center: Center): List<TilePlacement> {
@@ -699,7 +716,7 @@ internal object TripVideoExporter {
             return low
         }
 
-        private fun drawOverlay(atMs: Long, progress: Float) {
+        private fun drawOverlay(atMs: Long, progress: Float, speedMps: Double) {
             val panel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xC70B1220.toInt()
                 style = Paint.Style.FILL
@@ -720,7 +737,12 @@ internal object TripVideoExporter {
             textPaint.typeface = regularText
             textPaint.color = 0xFFB9C6DA.toInt()
             textPaint.textSize = 22f
-            screen.drawText("$modeText  ·  $distanceText  ·  $durationText", 56f, 168f, textPaint)
+            screen.drawText(
+                "$modeText  ·  ${formatSpeedKmh(speedMps)}  ·  $distanceText  ·  $durationText",
+                56f,
+                168f,
+                textPaint,
+            )
 
             textPaint.textAlign = Paint.Align.RIGHT
             textPaint.typeface = boldText
