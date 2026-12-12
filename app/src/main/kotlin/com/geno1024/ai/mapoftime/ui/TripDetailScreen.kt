@@ -1,5 +1,6 @@
 package com.geno1024.ai.mapoftime.ui
 
+import android.content.Intent
 import android.os.SystemClock
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +40,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -52,6 +56,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.geno1024.ai.mapoftime.R
 import com.geno1024.ai.mapoftime.analysis.OsmOutcome
@@ -66,9 +71,13 @@ import com.geno1024.ai.mapoftime.data.Trip
 import com.geno1024.ai.mapoftime.data.traversalEndNames
 import com.geno1024.ai.mapoftime.ui.map.MapMarker
 import com.geno1024.ai.mapoftime.ui.map.TrackMap
+import com.geno1024.ai.mapoftime.ui.video.TripVideoExporter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
@@ -127,6 +136,14 @@ fun TripDetailScreen(
     var playbackRunning by remember(tripId) { mutableStateOf(false) }
     var playbackMs by remember(tripId) { mutableStateOf(0L) }
     var playbackSpeed by remember(tripId) { mutableStateOf(1f) }
+    var videoExporting by remember { mutableStateOf(false) }
+    var videoProgress by remember { mutableFloatStateOf(0f) }
+    var videoFailure by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val context = LocalContext.current
+    val videoShareTitle = stringResource(R.string.trip_video_share)
+    val videoFailedText = stringResource(R.string.trip_video_failed)
+    val videoNoShareText = stringResource(R.string.trip_video_no_share)
+    val videoModeLabel = trip?.let { modeLabel(it.mode) } ?: ""
 
     LaunchedEffect(tripId, reload) {
         val tripValue = viewModel.trip(tripId)
@@ -337,6 +354,19 @@ fun TripDetailScreen(
         )
     }
 
+
+    videoFailure?.let { (title, text) ->
+        AlertDialog(
+            onDismissRequest = { videoFailure = null },
+            title = { Text(title) },
+            text = { Text(text) },
+            confirmButton = {
+                TextButton(onClick = { videoFailure = null }) {
+                    Text(stringResource(R.string.action_ok))
+                }
+            },
+        )
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         ScreenHeader(
@@ -621,6 +651,84 @@ fun TripDetailScreen(
                                     label = { Text("${speed.toInt()}x") },
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // A one-tap export: the clip is rendered offline, so it looks the
+            // same on every device and needs no screen-recording permission.
+            if (points.size >= 2 && !playbackActive && !trimming && !splitting && adjustingMark == null) {
+                item {
+                    SectionCard(
+                        title = stringResource(R.string.trip_video),
+                        subtitle = stringResource(R.string.trip_video_hint),
+                    ) {
+                        Button(
+                            onClick = {
+                                trip?.let { currentTrip ->
+                                    videoExporting = true
+                                    videoProgress = 0f
+                                    scope.launch {
+                                        runCatching {
+                                            TripVideoExporter.export(
+                                                context = context,
+                                                trip = currentTrip,
+                                                points = points,
+                                                settings = settings,
+                                                modeLabel = videoModeLabel,
+                                                onProgress = { value ->
+                                                    withContext(Dispatchers.Main) {
+                                                        videoProgress = value
+                                                    }
+                                                },
+                                            )
+                                        }.onSuccess { file ->
+                                            runCatching {
+                                                val uri = FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.files",
+                                                    file,
+                                                )
+                                                val send = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "video/mp4"
+                                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(
+                                                    Intent.createChooser(send, videoShareTitle),
+                                                )
+                                            }.onFailure {
+                                                videoFailure = videoShareTitle to videoNoShareText
+                                            }
+                                        }.onFailure { error ->
+                                            videoFailure = videoFailedText to
+                                                (error.message ?: videoFailedText)
+                                        }
+                                        videoExporting = false
+                                    }
+                                }
+                            },
+                            enabled = !videoExporting && trip != null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                if (videoExporting) {
+                                    stringResource(
+                                        R.string.trip_video_exporting,
+                                        (videoProgress * 100).roundToInt(),
+                                    )
+                                } else {
+                                    stringResource(R.string.trip_video_export)
+                                },
+                            )
+                        }
+                        if (videoExporting) {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { videoProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }
