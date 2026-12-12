@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -20,10 +19,7 @@ import android.media.MediaMuxer
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.core.graphics.createBitmap
 import com.geno1024.ai.mapoftime.core.Basemap
-import com.geno1024.ai.mapoftime.core.Bounds
 import com.geno1024.ai.mapoftime.core.Gcj
-import com.geno1024.ai.mapoftime.core.Geo
-import com.geno1024.ai.mapoftime.core.LatLon
 import com.geno1024.ai.mapoftime.core.MapCamera
 import com.geno1024.ai.mapoftime.core.TrackPoint
 import com.geno1024.ai.mapoftime.data.SettingsSnapshot
@@ -37,20 +33,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import kotlin.math.abs
 import kotlin.math.floor
-import kotlin.math.ln
-import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Renders a trip into a short, silent MP4: the route draws itself while the
- * clock advances from the first fix to the last, then the file is handed to the
- * share sheet straight from the app cache.
+ * Renders a trip into a short, silent MP4: the camera follows the marker at the
+ * deepest zoom the basemap has tiles for, while the clock advances from the
+ * first fix to the last. Every tile the clip will show is downloaded before
+ * the first frame — at maximum zoom a long trip needs a lot of them, and a
+ * half-downloaded background looks broken.
  *
  * The encoder is a plain [MediaCodec] rather than a screen recording, so it
  * works without the MediaProjection permission and produces the same clip on
@@ -62,9 +57,17 @@ internal object TripVideoExporter {
     private const val BITRATE = 5_000_000
     private const val I_FRAME_INTERVAL = 1
     private const val TILE_PX = MapCamera.TILE_PX
-    /** The overlay panels cover the top and bottom; keep the route between them. */
-    private const val TOP_INSET = 220.0
-    private const val BOTTOM_INSET = 260.0
+
+    /** The overlay panels cover the top and bottom; centre the follow camera between them. */
+    private const val MAP_CENTER_Y = 620.0
+
+    /** Far more than one frame needs, so a tile is decoded once per pass. */
+    private const val EXPORT_TILE_CACHE = 192
+    private const val PREFETCH_CHUNK = 16
+    private const val PREFETCH_ATTEMPTS = 2
+
+    /** Stop prefetching when the tile source is plainly dead, not merely slow. */
+    private const val DEAD_SOURCE_FAILURES = 16
 
     suspend fun export(
         context: Context,
@@ -72,14 +75,15 @@ internal object TripVideoExporter {
         points: List<TrackPoint>,
         settings: SettingsSnapshot,
         modeLabel: String,
-        onProgress: suspend (Float) -> Unit = {},
+        durationMs: Long,
+        onProgress: suspend (TripVideoProgress) -> Unit = {},
     ): File = withContext(Dispatchers.Default) {
         require(points.size >= 2) { "A video needs at least two fixes" }
         val directory = File(context.cacheDir, "exports").apply { mkdirs() }
         pruneOldExports(directory)
         val output = File(directory, "trip-video-${trip.id}-${System.currentTimeMillis()}.mp4")
         try {
-            render(context, trip, points, settings, modeLabel, output, onProgress)
+            render(context, trip, points, settings, modeLabel, durationMs, output, onProgress)
             output
         } catch (error: Throwable) {
             output.delete()
@@ -101,8 +105,9 @@ internal object TripVideoExporter {
         points: List<TrackPoint>,
         settings: SettingsSnapshot,
         modeLabel: String,
+        durationMs: Long,
         output: File,
-        onProgress: suspend (Float) -> Unit,
+        onProgress: suspend (TripVideoProgress) -> Unit,
     ) {
         val mapVisible = settings.mapTiles
         val usesGcj = if (settings.basemap == Basemap.CUSTOM) {
@@ -115,19 +120,29 @@ internal object TripVideoExporter {
         } else {
             points
         }
-        val bounds = Geo.bounds(displayPoints.map { it.at }) ?: throw IllegalArgumentException("No bounds")
-        val camera = cameraFor(bounds, settings.basemap)
-        val tiles = loadTiles(context, settings, camera)
-        val frames = tripVideoFrameCount().coerceAtLeast(2)
-        val start = points.first().t
-        val end = points.last().t
+        val frames = tripVideoFrameCount(durationMs)
         val bitmap = createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
         try {
-            val renderer = FrameRenderer(trip, displayPoints, modeLabel, camera, bitmap, tiles)
+            // The camera is always at the basemap's deepest zoom, with the
+            // marker pinned to the middle; only the centre moves per frame.
+            val renderer = FrameRenderer(
+                trip = trip,
+                points = displayPoints,
+                modeLabel = modeLabel,
+                z = settings.basemap.maxZoom,
+                bitmap = bitmap,
+            )
+            val store = createTileStore(context, settings)
+            if (store != null) prefetchTiles(renderer, frames, store, onProgress)
+            onProgress(TripVideoProgress(TripVideoPhase.FRAMES, 0f))
             encode(output, frames) { frame ->
-                val atMs = tripVideoAtMs(start, end, frame, frames)
-                renderer.draw(atMs, frame.toFloat() / (frames - 1))
-                onProgress((frame + 1).toFloat() / frames)
+                currentCoroutineContext().ensureActive()
+                val atMs = tripVideoAtMs(renderer.start, renderer.end, frame, frames)
+                val progress = if (frames <= 1) 1f else frame.toFloat() / (frames - 1)
+                renderer.draw(atMs, progress, store)
+                onProgress(
+                    TripVideoProgress(TripVideoPhase.FRAMES, (frame + 1).toFloat() / frames),
+                )
                 bitmap
             }
         } finally {
@@ -135,68 +150,50 @@ internal object TripVideoExporter {
         }
     }
 
-    private fun cameraFor(bounds: Bounds, basemap: Basemap): Camera {
-        val world = TILE_PX
-        val widthAtZero = abs(
-            MapCamera.worldX(bounds.maxLon, world) - MapCamera.worldX(bounds.minLon, world),
-        )
-        val heightAtZero = abs(
-            MapCamera.worldY(bounds.maxLat, world) - MapCamera.worldY(bounds.minLat, world),
-        )
-        val fitX = if (widthAtZero > 1e-9) ln(WIDTH * 0.84 / widthAtZero) / ln(2.0) else 18.0
-        val usableHeight = HEIGHT - TOP_INSET - BOTTOM_INSET
-        val fitY = if (heightAtZero > 1e-9) ln(usableHeight / heightAtZero) / ln(2.0) else 18.0
-        val maxZoom = basemap.maxZoom.toDouble()
-        val zoom = min(fitX, fitY).coerceIn(2.0, maxZoom)
-        val z = floor(zoom).toInt().coerceIn(2, basemap.maxZoom)
-        return Camera(center = bounds.center, z = z, scale = 2.0.pow(zoom - z))
-    }
-
-    private suspend fun loadTiles(
-        context: Context,
-        settings: SettingsSnapshot,
-        camera: Camera,
-    ): Map<TileKey, Bitmap> {
-        if (!settings.mapTiles) return emptyMap()
+    private fun createTileStore(context: Context, settings: SettingsSnapshot): TileStore? {
+        if (!settings.mapTiles) return null
         val template = settings.basemap.tileTemplate ?: settings.customTileUrl
-        if (template.isBlank()) return emptyMap()
-        val store = TileStore(
+        if (template.isBlank()) return null
+        return TileStore(
             context,
             settings.basemap,
             settings.customTileUrl,
             tileFolderName(settings.basemap, template),
+            memoryTiles = EXPORT_TILE_CACHE,
         )
-        // A tile server that never answers must not block the export forever;
-        // falling back to the plain background is better than no video at all.
-        return withTimeoutOrNull(30_000) {
-            coroutineScope {
-                visibleKeys(camera).map { key ->
-                    async {
-                        store.load(key.z, key.x, key.y)?.let { key to it.asAndroidBitmap() }
-                    }
-                }.awaitAll().filterNotNull().toMap()
-            }
-        } ?: emptyMap()
     }
 
-    private fun visibleKeys(camera: Camera): List<TileKey> {
-        val worldTiles = 1 shl camera.z
-        val halfCols = WIDTH / (2.0 * TILE_PX * camera.scale)
-        val halfRows = HEIGHT / (2.0 * TILE_PX * camera.scale)
-        val centerTileX = lonToTile(camera.center.lon, worldTiles)
-        val centerTileY = latToTile(camera.center.lat, worldTiles)
-        val minX = floor(centerTileX - halfCols).toInt() - 1
-        val maxX = (centerTileX + halfCols).toInt() + 1
-        val minY = floor(centerTileY - halfRows).toInt() - 1
-        val maxY = (centerTileY + halfRows).toInt() + 1
-        return buildList {
-            for (ty in minY..maxY) {
-                if (ty < 0 || ty >= worldTiles) continue
-                for (tx in minX..maxX) {
-                    val wrapped = ((tx % worldTiles) + worldTiles) % worldTiles
-                    add(TileKey(camera.z, wrapped, ty, tx))
-                }
+    /**
+     * Gathers every tile the clip can show and downloads it up front. The
+     * frame loop then only touches memory or disk, so a slow tile server shows
+     * as a longer "tiles" stage instead of a stuttering render.
+     */
+    private suspend fun prefetchTiles(
+        renderer: FrameRenderer,
+        frameCount: Int,
+        store: TileStore,
+        onProgress: suspend (TripVideoProgress) -> Unit,
+    ) {
+        val needed = renderer.neededTiles(frameCount).toList()
+        if (needed.isEmpty()) return
+        var done = 0
+        var consecutiveFailures = 0
+        onProgress(TripVideoProgress(TripVideoPhase.TILES, 0f))
+        for (chunk in needed.chunked(PREFETCH_CHUNK)) {
+            currentCoroutineContext().ensureActive()
+            val results = coroutineScope {
+                chunk.map { tile ->
+                    async(Dispatchers.IO) {
+                        store.ensure(tile.z, tile.x, tile.y, attempts = PREFETCH_ATTEMPTS)
+                    }
+                }.awaitAll()
             }
+            for (ok in results) {
+                consecutiveFailures = if (ok) 0 else consecutiveFailures + 1
+            }
+            done += chunk.size
+            onProgress(TripVideoProgress(TripVideoPhase.TILES, done.toFloat() / needed.size))
+            if (consecutiveFailures >= DEAD_SOURCE_FAILURES) break
         }
     }
 
@@ -456,40 +453,27 @@ internal object TripVideoExporter {
         return value.coerceIn(0, 255).toByte()
     }
 
-    private data class Camera(
-        val center: LatLon,
-        val z: Int,
-        val scale: Double,
-    ) {
-        val worldPx: Double = TILE_PX * (1 shl z)
-        val centerWorldX: Double = MapCamera.worldX(center.lon, worldPx)
-        val centerWorldY: Double = MapCamera.worldY(center.lat, worldPx)
+    private data class Center(val x: Double, val y: Double)
 
-        fun project(point: LatLon): PointF = PointF(
-            ((MapCamera.worldX(point.lon, worldPx) - centerWorldX) * scale + WIDTH / 2.0).toFloat(),
-            ((MapCamera.worldY(point.lat, worldPx) - centerWorldY) * scale + HEIGHT / 2.0).toFloat(),
-        )
-    }
+    private data class TileId(val z: Int, val x: Int, val y: Int)
 
-    private data class TileKey(val z: Int, val x: Int, val y: Int, val drawX: Int)
-
-    private fun lonToTile(lon: Double, worldTiles: Int): Double =
-        (lon + 180.0) / 360.0 * worldTiles
-
-    private fun latToTile(lat: Double, worldTiles: Int): Double =
-        Geo.mercatorY(lat) * worldTiles
+    private data class TilePlacement(val id: TileId, val drawX: Int)
 
     private class FrameRenderer(
         private val trip: Trip,
         points: List<TrackPoint>,
         modeLabel: String,
-        private val camera: Camera,
+        private val z: Int,
         private val bitmap: Bitmap,
-        private val tiles: Map<TileKey, Bitmap>,
     ) {
+        private val worldPx = TILE_PX * (1 shl z)
         private val times = LongArray(points.size) { points[it].t }
-        private val xs = FloatArray(points.size)
-        private val ys = FloatArray(points.size)
+        private val worldXs = DoubleArray(points.size) {
+            MapCamera.worldX(points[it].at.lon, worldPx)
+        }
+        private val worldYs = DoubleArray(points.size) {
+            MapCamera.worldY(points[it].at.lat, worldPx)
+        }
         private val fullPath = Path()
         private val traveledPath = Path()
         private val screen = Canvas(bitmap)
@@ -498,57 +482,111 @@ internal object TripVideoExporter {
         private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val boldText = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         private val regularText = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
-        private val start = points.first().t
-        private val end = points.last().t
+        private val missIds = ArrayList<TileId>()
+        val start = points.first().t
+        val end = points.last().t
         private val totalMs = (end - start).coerceAtLeast(0L)
         private val durationText = formatDuration(totalMs)
         private val distanceText = formatDistanceShort(trip.distanceM)
         private val modeText = modeLabel
 
-        init {
-            points.forEachIndexed { index, point ->
-                val projected = camera.project(point.at)
-                xs[index] = projected.x
-                ys[index] = projected.y
-                if (index == 0) {
-                    fullPath.moveTo(projected.x, projected.y)
-                } else {
-                    fullPath.lineTo(projected.x, projected.y)
+        /** Every tile any frame of the clip can see, in visit order. */
+        fun neededTiles(frameCount: Int): Set<TileId> {
+            val needed = LinkedHashSet<TileId>()
+            for (frame in 0 until frameCount) {
+                val atMs = tripVideoAtMs(start, end, frame, frameCount)
+                for (placement in tilesAround(centerAt(atMs))) needed += placement.id
+            }
+            return needed
+        }
+
+        suspend fun draw(atMs: Long, progress: Float, store: TileStore?) {
+            val center = centerAt(atMs)
+            screen.drawColor(BACKGROUND)
+            if (store != null) drawTiles(center, store) else drawGrid()
+            drawShade()
+            drawRoutes(center, atMs)
+            drawOverlay(atMs, progress)
+        }
+
+        private fun centerAt(atMs: Long): Center {
+            val index = segmentIndex(atMs)
+            if (atMs <= times.first()) return Center(worldXs[0], worldYs[0])
+            if (atMs >= times.last() || index >= times.lastIndex) {
+                return Center(worldXs.last(), worldYs.last())
+            }
+            val span = (times[index + 1] - times[index]).coerceAtLeast(1L)
+            val fraction = ((atMs - times[index]).toDouble() / span).coerceIn(0.0, 1.0)
+            return Center(
+                worldXs[index] + (worldXs[index + 1] - worldXs[index]) * fraction,
+                worldYs[index] + (worldYs[index + 1] - worldYs[index]) * fraction,
+            )
+        }
+
+        private fun tilesAround(center: Center): List<TilePlacement> {
+            val worldTiles = 1 shl z
+            val centerTileX = center.x / TILE_PX
+            val centerTileY = center.y / TILE_PX
+            val halfCols = WIDTH / (2.0 * TILE_PX)
+            val rowsAbove = MAP_CENTER_Y / TILE_PX
+            val rowsBelow = (HEIGHT - MAP_CENTER_Y) / TILE_PX
+            val minX = floor(centerTileX - halfCols).toInt()
+            val maxX = floor(centerTileX + halfCols).toInt()
+            val minY = floor(centerTileY - rowsAbove).toInt()
+            val maxY = floor(centerTileY + rowsBelow).toInt()
+            return buildList {
+                for (ty in minY..maxY) {
+                    if (ty < 0 || ty >= worldTiles) continue
+                    for (tx in minX..maxX) {
+                        val wrapped = ((tx % worldTiles) + worldTiles) % worldTiles
+                        add(TilePlacement(TileId(z, wrapped, ty), tx))
+                    }
                 }
             }
         }
 
-        fun draw(atMs: Long, progress: Float) {
-            screen.drawColor(BACKGROUND)
-            drawTiles()
-            drawGridIfNeeded()
-            drawShade()
-            drawRoutes(atMs)
-            drawOverlay(atMs, progress)
-        }
-
-        private fun drawTiles() {
-            if (tiles.isEmpty()) return
-            val tileSize = TILE_PX * camera.scale
-            for ((key, tile) in tiles) {
-                val left = ((key.drawX * TILE_PX - camera.centerWorldX) * camera.scale + WIDTH / 2.0).toFloat()
-                val top = ((key.y * TILE_PX - camera.centerWorldY) * camera.scale + HEIGHT / 2.0).toFloat()
-                // A one-pixel overlap hides hairline seams between scaled tiles.
+        private suspend fun drawTiles(center: Center, store: TileStore) {
+            val placements = tilesAround(center)
+            missIds.clear()
+            for (placement in placements) {
+                val id = placement.id
+                if (store.peek(id.z, id.x, id.y) == null) missIds += id
+            }
+            if (missIds.isNotEmpty()) {
+                // All misses are already on disk; decode them together so a
+                // long fast-moving clip does not decode 30 tiles serially.
+                coroutineScope {
+                    missIds.map { id ->
+                        async(Dispatchers.IO) { store.loadCached(id.z, id.x, id.y) }
+                    }.awaitAll()
+                }
+            }
+            var drawn = false
+            for (placement in placements) {
+                val id = placement.id
+                val tile = store.peek(id.z, id.x, id.y) ?: continue
+                // The camera is at 1:1, so a tile is exactly TILE_PX wide.
+                val left = (placement.drawX * TILE_PX - center.x + WIDTH / 2.0).toFloat()
+                val top = (id.y * TILE_PX - center.y + MAP_CENTER_Y).toFloat()
                 screen.drawBitmap(
-                    tile,
+                    tile.asAndroidBitmap(),
                     null,
-                    RectF(left, top, left + tileSize.toFloat() + 1f, top + tileSize.toFloat() + 1f),
+                    RectF(left, top, left + TILE_PX.toFloat() + 1f, top + TILE_PX.toFloat() + 1f),
                     tilePaint,
                 )
+                drawn = true
             }
-            // Some tiles may be missing; a light wash keeps the route readable.
-            paint.color = 0x33000000
-            paint.style = Paint.Style.FILL
-            screen.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), paint)
+            if (drawn) {
+                // Slightly darken the map so the route keeps its contrast.
+                paint.color = 0x33000000
+                paint.style = Paint.Style.FILL
+                screen.drawRect(0f, 0f, WIDTH.toFloat(), HEIGHT.toFloat(), paint)
+            } else {
+                drawGrid()
+            }
         }
 
-        private fun drawGridIfNeeded() {
-            if (tiles.isNotEmpty()) return
+        private fun drawGrid() {
             paint.color = 0x334D6B8A
             paint.strokeWidth = 1f
             paint.style = Paint.Style.STROKE
@@ -585,11 +623,12 @@ internal object TripVideoExporter {
             screen.drawRect(0f, HEIGHT - 240f, WIDTH.toFloat(), HEIGHT.toFloat(), bottom)
         }
 
-        private fun drawRoutes(atMs: Long) {
+        private fun drawRoutes(center: Center, atMs: Long) {
             paint.style = Paint.Style.STROKE
             paint.strokeCap = Paint.Cap.ROUND
             paint.strokeJoin = Paint.Join.ROUND
 
+            buildVisiblePath(fullPath, center, 0, worldXs.lastIndex)
             paint.color = 0x66000000
             paint.strokeWidth = 13f
             screen.drawPath(fullPath, paint)
@@ -597,12 +636,11 @@ internal object TripVideoExporter {
             paint.strokeWidth = 5f
             screen.drawPath(fullPath, paint)
 
-            val marker = markerAt(atMs)
             val index = segmentIndex(atMs)
-            traveledPath.rewind()
-            traveledPath.moveTo(xs[0], ys[0])
-            for (i in 1..index) traveledPath.lineTo(xs[i], ys[i])
-            if (index < times.lastIndex) traveledPath.lineTo(marker.x, marker.y)
+            val reachedMarker = buildVisiblePath(traveledPath, center, 0, index)
+            if (reachedMarker) {
+                traveledPath.lineTo(WIDTH / 2f, MAP_CENTER_Y.toFloat())
+            }
 
             paint.color = 0x77000000
             paint.strokeWidth = 15f
@@ -611,13 +649,42 @@ internal object TripVideoExporter {
             paint.strokeWidth = 7f
             screen.drawPath(traveledPath, paint)
 
+            // The follow camera pins the current position to the screen centre.
             paint.style = Paint.Style.FILL
             paint.color = 0x33FFD166
-            screen.drawCircle(marker.x, marker.y, 34f, paint)
+            screen.drawCircle(WIDTH / 2f, MAP_CENTER_Y.toFloat(), 34f, paint)
             paint.color = Color.WHITE
-            screen.drawCircle(marker.x, marker.y, 13f, paint)
+            screen.drawCircle(WIDTH / 2f, MAP_CENTER_Y.toFloat(), 13f, paint)
             paint.color = ACCENT
-            screen.drawCircle(marker.x, marker.y, 8f, paint)
+            screen.drawCircle(WIDTH / 2f, MAP_CENTER_Y.toFloat(), 8f, paint)
+        }
+
+        /**
+         * Projects the points in [from]..[to] around the moving camera. Points
+         * far outside the viewport are skipped and break the path, so at max
+         * zoom a long trip still hands the canvas only the handful of segments
+         * that are actually on screen. Returns whether the last point was kept.
+         */
+        private fun buildVisiblePath(path: Path, center: Center, from: Int, to: Int): Boolean {
+            path.rewind()
+            if (from > to) return false
+            val margin = 400.0
+            var started = false
+            for (i in from..to) {
+                val sx = worldXs[i] - center.x + WIDTH / 2.0
+                val sy = worldYs[i] - center.y + MAP_CENTER_Y
+                if (sx < -margin || sx > WIDTH + margin || sy < -margin || sy > HEIGHT + margin) {
+                    started = false
+                    continue
+                }
+                if (started) {
+                    path.lineTo(sx.toFloat(), sy.toFloat())
+                } else {
+                    path.moveTo(sx.toFloat(), sy.toFloat())
+                    started = true
+                }
+            }
+            return started
         }
 
         private fun segmentIndex(atMs: Long): Int {
@@ -630,19 +697,6 @@ internal object TripVideoExporter {
                 if (times[mid] <= atMs) low = mid else high = mid - 1
             }
             return low
-        }
-
-        private fun markerAt(atMs: Long): PointF {
-            val index = segmentIndex(atMs)
-            if (atMs <= times.first()) return PointF(xs[0], ys[0])
-            if (atMs >= times.last()) return PointF(xs.last(), ys.last())
-            if (index >= times.lastIndex) return PointF(xs.last(), ys.last())
-            val span = (times[index + 1] - times[index]).coerceAtLeast(1L)
-            val fraction = ((atMs - times[index]).toDouble() / span).coerceIn(0.0, 1.0)
-            return PointF(
-                (xs[index] + (xs[index + 1] - xs[index]) * fraction).toFloat(),
-                (ys[index] + (ys[index + 1] - ys[index]) * fraction).toFloat(),
-            )
         }
 
         private fun drawOverlay(atMs: Long, progress: Float) {

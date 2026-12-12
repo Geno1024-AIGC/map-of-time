@@ -21,9 +21,10 @@ class TripVideoTimelineTest {
 
     @Test
     fun framesAreMonotonic() {
+        val frames = tripVideoFrameCount(60_000L)
         var previous = Long.MIN_VALUE
-        for (frame in 0 until tripVideoFrameCount()) {
-            val at = tripVideoAtMs(1_000L, 9_000L, frame, tripVideoFrameCount())
+        for (frame in 0 until frames) {
+            val at = tripVideoAtMs(1_000L, 9_000L, frame, frames)
             assertTrue("frame $frame went backwards", at >= previous)
             previous = at
         }
@@ -38,5 +39,48 @@ class TripVideoTimelineTest {
     @Test
     fun zeroLengthTripStaysAtOneMoment() {
         assertEquals(5_000L, tripVideoAtMs(5_000L, 5_000L, frame = 42, frameCount = 360))
+    }
+
+    @Test
+    fun frameCountFollowsTheChosenLength() {
+        assertEquals(180, tripVideoFrameCount(6_000L))
+        assertEquals(360, tripVideoFrameCount(12_000L))
+        assertEquals(3_600, tripVideoFrameCount(120_000L))
+    }
+
+    @Test
+    fun fixedLengthsAreClampedToTheWindow() {
+        assertEquals(TRIP_VIDEO_MIN_DURATION_MS, clampTripVideoDuration(500L))
+        assertEquals(TRIP_VIDEO_MAX_DURATION_MS, clampTripVideoDuration(600_000L))
+        assertEquals(12_000L, clampTripVideoDuration(12_000L))
+        assertEquals(TRIP_VIDEO_MIN_DURATION_MS, clampTripVideoDuration(0L))
+    }
+
+    @Test
+    fun speedDividesTheTripLength() {
+        assertEquals(60_000L, tripVideoDurationForSpeed(600_000L, 10))
+        assertEquals(20_000L, tripVideoDurationForSpeed(600_000L, 30))
+        assertEquals(12_000L, tripVideoDurationForSpeed(3_600_000L, 300))
+    }
+
+    @Test
+    fun speedNeverEscapesTheWindow() {
+        // A very long trip at a slow speed would be minutes long.
+        assertEquals(TRIP_VIDEO_MAX_DURATION_MS, tripVideoDurationForSpeed(36_000_000L, 10))
+        // A very short trip at a fast speed would be a blink.
+        assertEquals(TRIP_VIDEO_MIN_DURATION_MS, tripVideoDurationForSpeed(1_000L, 300))
+        // Zero-length and zero-speed inputs stay valid.
+        assertEquals(TRIP_VIDEO_MIN_DURATION_MS, tripVideoDurationForSpeed(0L, 30))
+        assertEquals(TRIP_VIDEO_MAX_DURATION_MS, tripVideoDurationForSpeed(36_000_000L, 0))
+    }
+
+    @Test
+    fun progressCoversBothStages() {
+        assertEquals(0f, TripVideoProgress(TripVideoPhase.TILES, 0f).overall, 0.0001f)
+        assertEquals(1f, TripVideoProgress(TripVideoPhase.FRAMES, 1f).overall, 0.0001f)
+        val tilesDone = TripVideoProgress(TripVideoPhase.TILES, 1f).overall
+        val framesStart = TripVideoProgress(TripVideoPhase.FRAMES, 0f).overall
+        assertEquals(tilesDone, framesStart, 0.0001f)
+        assertTrue(tilesDone in 0f..1f)
     }
 }
