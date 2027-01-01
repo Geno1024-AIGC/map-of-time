@@ -1,5 +1,7 @@
 package com.geno1024.ai.mapoftime.core
 
+import com.geno1024.ai.mapoftime.osm.RoadAccess
+import com.geno1024.ai.mapoftime.osm.Traveler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -7,9 +9,9 @@ import org.junit.Test
 class TripModeTest {
     @Test
     fun modesHaveTheirOwnStoredId() {
-        assertEquals(5, TripMode.entries.size)
+        assertEquals(6, TripMode.entries.size)
         assertEquals(
-            listOf("walk", "bike", "ebike", "drive", "bus"),
+            listOf("walk", "bike", "ebike", "drive", "ride_hail", "bus"),
             TripMode.entries.map { it.id },
         )
     }
@@ -37,6 +39,17 @@ class TripModeTest {
         assertTrue(ebike.maxSpeedMps < drive.maxSpeedMps)
         assertTrue(ebike.turnDegrees > drive.turnDegrees)
         assertTrue(ebike.minLegMeters < drive.minLegMeters)
+    }
+
+    @Test
+    fun rideHailingUsesCarRoadsAndCarPace() {
+        val rideHail = TripMode.RIDE_HAIL.profile
+        val drive = TripMode.DRIVE.profile
+
+        assertEquals(Traveler.VEHICLE, RoadAccess.of(TripMode.RIDE_HAIL))
+        assertTrue(rideHail.maxSpeedMps < drive.maxSpeedMps)
+        assertTrue(rideHail.maxSpeedMps >= 120.0 / 3.6)
+        assertTrue(rideHail.stopAsPartOfLegMs >= drive.stopAsPartOfLegMs)
     }
 
     @Test

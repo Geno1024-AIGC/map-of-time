@@ -9,12 +9,13 @@ enum class TripMode(val id: String) {
     BIKE("bike"),
     EBIKE("ebike"),
     DRIVE("drive"),
+    RIDE_HAIL("ride_hail"),
     BUS("bus"),
     ;
 
     /**
      * Parameters that turn a noisy track into legs. They differ by an order of
-     * magnitude in speed, so one set cannot serve all four.
+     * magnitude in speed, so one set cannot serve all of them.
      */
     val profile: ModeProfile get() = when (this) {
         WALK -> ModeProfile(
@@ -51,6 +52,17 @@ enum class TripMode(val id: String) {
             maxSpeedMps = 55.0,
             stopSpeedMps = 1.2,
             stopAsPartOfLegMs = 150_000,
+            turnDegrees = 50.0,
+            minLegMeters = 60.0,
+            minLegMs = 10_000,
+            minLegForSplitMeters = 20.0,
+        )
+        // A booked car ride drives on the same roads as DRIVE, but rarely goes
+        // as fast on open stretches and pauses a little longer for pickups.
+        RIDE_HAIL -> ModeProfile(
+            maxSpeedMps = 45.0,
+            stopSpeedMps = 1.2,
+            stopAsPartOfLegMs = 180_000,
             turnDegrees = 50.0,
             minLegMeters = 60.0,
             minLegMs = 10_000,

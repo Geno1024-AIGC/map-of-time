@@ -118,6 +118,7 @@ fun modeLabel(mode: TripMode): String = stringResource(
         TripMode.BIKE -> R.string.mode_bike
         TripMode.EBIKE -> R.string.mode_ebike
         TripMode.DRIVE -> R.string.mode_drive
+        TripMode.RIDE_HAIL -> R.string.mode_ride_hail
         TripMode.BUS -> R.string.mode_bus
     },
 )
