@@ -533,6 +533,15 @@ internal object TripVideoExporter {
         )
         private val overviewScale = 2.0.pow(overviewZoom - z)
 
+        /** Playback rate badge drawn in the header when the user asks for it. */
+        private val multiplierBadge: String? = if (plan.showMultiplier) {
+            formatTripVideoMultiplier(
+                tripVideoPlaybackMultiplier((end - start).coerceAtLeast(0L), plan.movingMs),
+            ) + "×"
+        } else {
+            null
+        }
+
         /** Every tile any frame of the clip can see, in visit order. */
         fun neededTiles(frameCount: Int): Set<TileId> {
             val needed = LinkedHashSet<TileId>()
@@ -826,6 +835,14 @@ internal object TripVideoExporter {
             textPaint.color = 0xFFB9C6DA.toInt()
             textPaint.textSize = 22f
             screen.drawText("$modeText  ·  $distanceText", 56f, 168f, textPaint)
+
+            if (multiplierBadge != null) {
+                textPaint.textAlign = Paint.Align.RIGHT
+                textPaint.typeface = boldText
+                textPaint.color = ACCENT
+                textPaint.textSize = 28f
+                screen.drawText(multiplierBadge, WIDTH - 56f, 78f, textPaint)
+            }
 
             textPaint.textAlign = Paint.Align.RIGHT
             textPaint.typeface = boldText

@@ -1,5 +1,7 @@
 package com.geno1024.ai.mapoftime.ui.video
 
+import kotlin.math.roundToInt
+
 internal const val TRIP_VIDEO_FPS = 30
 
 /** The allowed window when length limiting is on. */
@@ -49,6 +51,7 @@ internal data class TripVideoPlan(
     val endHoldMs: Long,
     val overviewMs: Long,
     val overviewHoldMs: Long,
+    val showMultiplier: Boolean = false,
 ) {
     val totalMs: Long = movingMs + startHoldMs + endHoldMs + overviewMs + overviewHoldMs
     val frameCount: Int = (totalMs * TRIP_VIDEO_FPS / 1000L).toInt().coerceAtLeast(2)
@@ -99,12 +102,14 @@ internal data class TripVideoPlan(
             endHoldMs: Long,
             overview: Boolean,
             limitDuration: Boolean,
+            showMultiplier: Boolean = false,
         ): TripVideoPlan = TripVideoPlan(
             movingMs = clampTripVideoDuration(movingMs, limitDuration),
             startHoldMs = clampTripVideoHold(startHoldMs),
             endHoldMs = clampTripVideoHold(endHoldMs),
             overviewMs = if (overview) TRIP_VIDEO_OVERVIEW_MS else 0L,
             overviewHoldMs = if (overview) TRIP_VIDEO_OVERVIEW_HOLD_MS else 0L,
+            showMultiplier = showMultiplier,
         )
     }
 }
@@ -142,6 +147,26 @@ internal fun clampTripVideoHold(holdMs: Long): Long =
 /** A trip of [tripMs] played at [speed]x. */
 internal fun tripVideoDurationForSpeed(tripMs: Long, speed: Int, limited: Boolean): Long =
     clampTripVideoDuration(tripMs.coerceAtLeast(0L) / speed.coerceAtLeast(1), limited)
+
+/**
+ * Playback rate of the moving part: recorded seconds per video second. It
+ * matches what is on screen even when the length limit trimmed the speed.
+ */
+internal fun tripVideoPlaybackMultiplier(tripMs: Long, movingMs: Long): Double =
+    tripMs.coerceAtLeast(0L).toDouble() / movingMs.coerceAtLeast(1L).toDouble()
+
+/**
+ * Label for [multiplier]: whole numbers stay whole (30 -> "30"), fractions get
+ * one decimal place (2.14 -> "2.1"), locale-independent.
+ */
+internal fun formatTripVideoMultiplier(multiplier: Double): String {
+    val tenths = (multiplier.coerceAtLeast(0.0) * 10.0).roundToInt()
+    return if (tenths % 10 == 0) {
+        (tenths / 10).toString()
+    } else {
+        "${tenths / 10}.${tenths % 10}"
+    }
+}
 
 /**
  * Smoothstep shared by the pan and the zoom of the closing shot, so the two

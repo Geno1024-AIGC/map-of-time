@@ -137,6 +137,37 @@ class TripVideoTimelineTest {
     }
 
     @Test
+    fun playbackMultiplierMatchesTheMovingSection() {
+        assertEquals(30.0, tripVideoPlaybackMultiplier(600_000L, 20_000L), 1e-9)
+        assertEquals(6.0, tripVideoPlaybackMultiplier(60_000L, 10_000L), 1e-9)
+        assertEquals(10.0 / 3.0, tripVideoPlaybackMultiplier(10_000L, 3_000L), 1e-9)
+        assertEquals(1000.0, tripVideoPlaybackMultiplier(1_000L, 0L), 1e-9)
+    }
+
+    @Test
+    fun multiplierLabelsStayCompact() {
+        assertEquals("30", formatTripVideoMultiplier(30.0))
+        assertEquals("30", formatTripVideoMultiplier(30.001))
+        assertEquals("2.1", formatTripVideoMultiplier(2.14))
+        assertEquals("12.5", formatTripVideoMultiplier(12.5))
+        assertEquals("0", formatTripVideoMultiplier(0.0))
+    }
+
+    @Test
+    fun planCarriesTheMultiplierBadgeChoice() {
+        val plan = TripVideoPlan.of(
+            12_000L,
+            2_000L,
+            2_000L,
+            overview = true,
+            limitDuration = true,
+            showMultiplier = true,
+        )
+        assertTrue(plan.showMultiplier)
+        assertTrue(!TripVideoPlan.of(12_000L, 2_000L, 2_000L, true, true).showMultiplier)
+    }
+
+    @Test
     fun overviewEaseRunsFromZeroToOne() {
         assertEquals(0.0, tripVideoOverviewEase(0f), 1e-9)
         assertEquals(0.5, tripVideoOverviewEase(0.5f), 1e-9)

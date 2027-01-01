@@ -20,6 +20,8 @@ internal data class TripVideoConfig(
     val overviewOutro: Boolean = true,
     /** When off, speed/duration are not clamped to the 3–120 s window. */
     val limitDuration: Boolean = false,
+    /** Draw the moving part's playback multiplier on the clip. */
+    val showSpeedMultiplier: Boolean = false,
 ) {
     /** The middle section length for a trip that lasts [tripMs]. */
     fun movingMs(tripMs: Long): Long = when (lengthMode) {
@@ -33,6 +35,7 @@ internal data class TripVideoConfig(
         endHoldMs = endHoldMs,
         overview = overviewOutro,
         limitDuration = limitDuration,
+        showMultiplier = showSpeedMultiplier,
     )
 
     /** True when the chosen value was held back by the allowed window. */
@@ -63,6 +66,7 @@ internal class TripVideoSettings(context: Context) {
             putLong(KEY_END_HOLD, clampTripVideoHold(next.endHoldMs))
             putBoolean(KEY_OVERVIEW, next.overviewOutro)
             putBoolean(KEY_LIMIT, next.limitDuration)
+            putBoolean(KEY_SHOW_MULTIPLIER, next.showSpeedMultiplier)
         }
         _state.value = read()
     }
@@ -90,6 +94,7 @@ internal class TripVideoSettings(context: Context) {
             ),
             overviewOutro = prefs.getBoolean(KEY_OVERVIEW, true),
             limitDuration = limit,
+            showSpeedMultiplier = prefs.getBoolean(KEY_SHOW_MULTIPLIER, false),
         )
     }
 
@@ -101,5 +106,6 @@ internal class TripVideoSettings(context: Context) {
         const val KEY_END_HOLD = "end_hold_ms"
         const val KEY_OVERVIEW = "overview_outro"
         const val KEY_LIMIT = "limit_duration"
+        const val KEY_SHOW_MULTIPLIER = "show_speed_multiplier"
     }
 }

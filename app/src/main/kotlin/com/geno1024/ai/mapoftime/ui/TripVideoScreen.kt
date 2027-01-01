@@ -253,6 +253,30 @@ fun TripVideoScreen(
             }
 
             item {
+                SectionCard(title = stringResource(R.string.trip_video_show_multiplier)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                stringResource(R.string.trip_video_show_multiplier_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = videoConfig.showSpeedMultiplier,
+                            onCheckedChange = { checked ->
+                                viewModel.videoSettings.update { it.copy(showSpeedMultiplier = checked) }
+                            },
+                            enabled = !exporting,
+                        )
+                    }
+                }
+            }
+
+            item {
                 SectionCard {
                     Text(
                         text = stringResource(R.string.trip_video_estimated, formatSeconds(plan.totalMs)),
